@@ -1132,12 +1132,17 @@ within one poll; the helper ends and the broker reports
 stay missing for that engine run and return at the next engine start;
 broadcast metrics are unaffected. A scan tool that talks only to other modules
 does not affect the helper. The owner confirmed this as the wanted behaviour
-(2026-11-23): the Pi should not poll the PCM beside another tester. To bring
-polling back without an engine stop once the scan tool is disconnected, restart
-the broker with `s restart_broker --while-running` (see "Restarting the
-broker"): the block is held in broker memory, so the new broker starts the
-helpers again, and they stand down again within a second if a tester is still
-on the PCM. With the helpers stopped, any tester request on C-CAN is foreign,
+(2026-11-23): the Pi should not poll the PCM beside another tester. With the broker
+flag `--enable-scan-tool-resume` on, the broker treats this stand-down as a pause
+and relaunches both helpers by itself, in the same engine run, once no tester
+request has been seen for 60 s (at most three times per engine run); the contract,
+numbers, status fields and activation are in
+[docs/scan-tool-pause.md](docs/scan-tool-pause.md). With the flag off, or after
+the cap, restart the broker with `s restart_broker --while-running` (see
+"Restarting the broker") to bring polling back without an engine stop: the block
+is held in broker memory, so the new broker starts the helpers again, and they
+stand down again within a second if a tester is still on the PCM.
+With the helpers stopped, any tester request on C-CAN is foreign,
 so `timeout 8 candump can0,18DA00F1:1FFF00FF` printing nothing shows the scan
 tool has gone. Observed
 2026-11-23 16:51:43 MST, drive capture `broker-drive-20261123T225945084531`:
@@ -1592,10 +1597,11 @@ van-telemetry.service`.
 
 Validation status (2026-11-15): the unit change and the hold control (master `cc83b3c`) were
 installed with a parked restart through this command, which passed every postcheck (transmit
-counters unchanged, no inhibits, all three roles listen-only, hold route answering). The owner
-chose not to schedule a dedicated `--while-running` test drive, so the first real use of that
-option is also its first run on the vehicle; watch its output and check for inhibits afterwards.
-Its tests cover the hold and restart logic, not the slow-restore/SIGKILL path or the helpers'
+counters unchanged, no inhibits, all three roles listen-only, hold route answering).
+`--while-running` was first run on the vehicle on 2026-11-23 at 17:47 MST at about 54 mph: exit 0,
+both helpers relaunched, no inhibits, and the drive recorder kept its process. The
+transmit-counter warning the command prints in that case is the relaunched helpers polling inside
+the 90 s wait. Its tests cover the hold and restart logic, not the slow-restore/SIGKILL path or the helpers'
 first-signal window. Two follow-ups from the plan review were not built: ending the pre-guard
 race in the broker itself (a cancelled-before-grant final when no grant was attempted), and an
 `ExecStop=` that posts the hold so manual stops and reboots also shut helpers down in order.

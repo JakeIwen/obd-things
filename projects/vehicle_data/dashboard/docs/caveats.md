@@ -340,6 +340,18 @@ and when your phone is notified is on the [warnings page](/docs/warnings.html). 
   implausible readings. They are never counted as warnings and never notify.
 - **Phone alerts: n pending / failed** appears only when a notification is waiting or failed.
 
+## Scan tool pause
+
+- **Idle · paused, another scan tool is connected** on the Drive helper and Odometer helper rows
+  (and "paused while another scan tool is connected" under a polled value) means the Pi stopped
+  asking the van questions because another scan tool is talking to the engine computer. It is not
+  a fault. Polling returns by itself about a minute after the scan tool's last request, at most
+  three times per engine run; after that, or when the Broker card has no "Scan tool pause" row
+  (the feature is off), it stays off until the engine stops.
+- The **Scan tool pause** row on the Broker card appears only while the feature is on. Times are
+  local. "Limit reached", "No scan tool seen" and "Could not check" all mean the helpers stay off
+  until the engine stops.
+
 ## Radar alignment
 
 Two angles come from the ACC radar identifier `0845`, at candidate quality, read during

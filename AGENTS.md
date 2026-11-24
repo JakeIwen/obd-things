@@ -678,6 +678,20 @@ contract only when DTC arguments are present); `drive_dtc_budget.py` (the broker
 (validated `drive_reads` block of the DTC response); `dtc_response_fit.py` (keeps that
 response under the transport limit by shedding the drive block, then the van block).
 
+Automatic resume after a scan-tool stand-down (owner request 2026-11-23) is off unless the broker
+flag `--enable-scan-tool-resume` is in the unit (it is added only at the reviewed activation); the
+contract, numbers, activation and rollback are in
+[`projects/vehicle_data/docs/scan-tool-pause.md`](projects/vehicle_data/docs/scan-tool-pause.md).
+Where things live in `projects/vehicle_data/`: `tester_request_filters.py` (the C-CAN tester-request
+kernel filters, shared with `drive_dtc_watch.py`); `scan_tool_pause.py` with `scan_tool_pause.json`
+(pure rules; every name and number, shared with the dashboard); `scan_tool_watch.py` (the
+receive-only watch, no send path); `scan_tool_pause_control.py` (the broker's state machine, journal
+lines and `active_drive.scan_tool_pause` status object, called from the collector thread). Tests:
+`tests/test_scan_tool_pause.py` (replays `tests/fixtures/scan_tool_incident_20261123.json`),
+`test_scan_tool_watch.py`, `test_scan_tool_pause_control.py` and `test_broker_scan_tool_pause.py`.
+Dashboard: `dashboard/src/scanToolPause.helpers.js` (the Broker card's "Scan tool pause" row, built
+from the JSON) and the `scan_tool_connected` wording in `src/views/system.helpers.js`.
+
 ## Backend ownership and dependency direction
 
 `projects/vehicle_data/van_scan_pi_requests.py` owns the passive harvester’s fixed Pi request tables;

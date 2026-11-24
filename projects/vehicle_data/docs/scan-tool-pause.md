@@ -1,0 +1,236 @@
+# Scan-tool pause and automatic resume
+
+When another scan tool (AlfaOBD on the Y-splitter, for example) talks to the PCM during an engine
+run, the Pi's drive helpers stand down and polling stays off for the rest of the run. With the
+broker flag `--enable-scan-tool-resume` on, the broker recognizes that stand-down as a pause,
+waits until no tester request has been seen for a quiet period, and relaunches both helpers in
+the same engine run, with no broker restart and no engine stop. With the flag off, nothing here
+runs and the behaviour is the drive-long block described in the vehicle-data README ("A scan tool
+on the PCM stands the helper down").
+
+Every name and number below is owned by [`scan_tool_pause.json`](../scan_tool_pause.json), which
+the broker and the dashboard both read. Change the JSON, not this page, and update this page to
+match.
+
+## Why the helper stands down
+
+Every tester on C-CAN uses source address `F1`: the Pi's helpers, a connected scan tool and the
+van's own health check. The PCM answers all of them on `0x18DAF110`. The PCM poller
+(`pcm_electrical.py`) sends one request and takes the next frame on that id as the answer; it does
+not empty its receive queue first, so a reply meant for another tester is read as a bad answer
+(reason `malformed_response`, `response_rejected`, `response_timeout` or `session_required`). When
+that happens to a generator-duty poll, the helper ends with verified listen-only restoration and the
+broker blocks relaunch until the engine stops. A torque, VVT, oil-life or barometric-pressure poll
+that reads one only stops that metric for the helper session, so the stand-down then follows at a
+later generator poll. The owner confirmed (2026-11-23) that the Pi should not poll the PCM beside
+another tester.
+
+The same trigger fires without a scan tool when a barometric-pressure reply arrives after its
+five-second deadline and is read by the next generator poll. The watch then sees no tester request,
+and the drive-long block stays (`not_scan_tool`).
+
+## The rule
+
+1. The C-CAN helper ends with one of the four relaunch-blocking reasons, `restored` true and
+   `interface_mode` `listen_only`, and the eligibility facts below are clean. The broker starts a
+   receive-only tester watch on C-CAN. Status shows today's block with the detail suffix
+   `checking_suffix` appended.
+2. If the watch sees any tester request before it has accumulated `classify_observed_seconds` of
+   observation, the block becomes a pause: reason `scan_tool_connected`.
+   `classify_observed_seconds` of observation with no tester request keeps today's block
+   (`not_scan_tool`). If that much observation cannot be gathered within
+   `classify_deadline_seconds` of the end being applied, today's block stays (`unobserved`, fail
+   closed).
+3. During the pause the watch keeps observing. Once it has observed C-CAN continuously for
+   `quiet_seconds` with no tester request, the broker stops the watch, clears the C-CAN block (and
+   the B-CAN auxiliary block, when that helper was ended only by this epoch's teardown), and the
+   unchanged launch path relaunches both helpers through every existing gate.
+4. At most `resume_limit` automatic resumes per engine-running epoch. A stand-down after the last
+   one keeps the drive-long block (`limit_reached`). The count resets when passive evidence ends
+   the engine run, or when the broker restarts.
+
+A tester request is any frame matching `tester_request_filters.FILTERS`: 29-bit physical
+`18DAxxFx` and functional `18DBxxFx` requests from sources F0 to FF to any target, and the 11-bit
+functional `7DF` and physical `7E0`-`7E7`. A receive-queue overflow counts as a tester request.
+
+## Numbers
+
+From `scan_tool_pause.json` (`limits`):
+
+| Name | Value | Meaning |
+| --- | --- | --- |
+| `classify_observed_seconds` | 15 | observation needed to call a block "no scan tool" |
+| `classify_deadline_seconds` | 45 | from the end being applied to giving up (`unobserved`) |
+| `quiet_seconds` | 60 | continuous observation with no tester request before a resume |
+| `resume_limit` | 3 | automatic resumes per engine run |
+| `observation_gap_seconds` | 2.0 | watch heartbeat gap that breaks continuity and restarts the quiet period |
+| `watch_stop_seconds` | 2.0 | bounded join when stopping the watch |
+| `receive_timeout_seconds` | 0.25 | watch socket timeout, also its yield-check cadence |
+| `route_recheck_seconds` | 1.0 | `check_display_route` cadence inside the watch |
+
+Why these values: AlfaOBD sent `3E 01` about once a second, with a longest silence of 2.1 s in its
+PCM phase, and a tool holding a non-default session must send within the PCM's 5 s S3 timeout, so
+15 s is three S3 periods. The longest silence inside the 2026-11-23 session was 34.0 s (PCM to TCM
+switch); 60 s is 1.76 times that and far beyond S3, so the PCM is back in its default session
+before the Pi polls again. Replayed against that session (fixture
+`tests/fixtures/scan_tool_incident_20261123.json`), the rule classifies the block as a pause
+within a second of the watch opening, does not resume across the 34 s gap, and resumes 60 s after
+the last request (17:23:29 MST, about 32 minutes after the stand-down).
+
+## Eligibility and fail-closed behaviour
+
+A candidate end is checked only when all of these hold; otherwise today's block stands, the
+outcome is `ineligible:<fact>` (`ineligible_facts` in the JSON), and one journal line says why:
+
+- `not_restored`: restoration was not confirmed, or the interface is not listen-only.
+- `restoration_latched`: either helper has a restoration latch.
+- `hold_active`: a helper hold (`restart_broker --while-running`) is active.
+- `radar_service`: a radar service alignment run was requested during the ended run or is active.
+- `collector_stopping`: the broker is shutting down.
+- `watch_start_failed`: the watch could not start, or an earlier watch has not ended yet.
+
+A cap reached before the check gives `limit_reached`. An end whose reason is not one of the four
+candidates records no outcome at all and keeps today's handling silently.
+
+The pause also ends without a resume when: a restoration latch appears (`abandoned`, the block
+reverts to the original reason), the block changes for any other reason (`abandoned`), or passive
+evidence ends the engine run (`engine_stopped`, count reset). Observation gaps (lease lost or
+yielded, route check failed, adapter gone, truncated frame, a heartbeat older than
+`observation_gap_seconds`) restart the quiet period and never shorten it. A dead watch never
+resumes. A resume whose quiet period is proven stays pending until the watch thread has ended and
+released its lease; if the bounded stop times out, the resume is deferred to the next collector
+cycle (journal line `watch stop timed out; resume deferred`).
+
+The watch has no send path: its socket is receive-only, it holds the shared passive turn and
+leases, re-proves the route once a second and yields to a waiting cooperative active owner. A
+broker restart drops the pause and the count (memory only; the kernel releases the leases). The
+new broker launches the helpers at once if the engine runs, and a tester still on the PCM trips it
+within one poll, starting a new pause at count 0.
+
+## With the hourly drive DTC read
+
+The [hourly drive DTC read](drive-dtc-read.md) runs inside the C-CAN helper session, so nothing of it
+runs during a pause. A resume starts a new helper session with a new reservation from the same
+durable budget: its first pass is at least 300 s into that session and at least an hour after the
+last moment the ended session could have started one. A resume therefore never adds a DTC request
+inside the hour. The two other ways that read can end a session are not stand-downs and never start a
+check: a helper without the DTC capability is cancelled before its startup grant and relaunched
+without it, and a session stopped for a schedule violation keeps the drive-long block.
+
+## Status
+
+During a pause `active_drive` shows `state: "idle"`, `reason: "scan_tool_connected"`,
+`interface_mode: "listen_only"` and the constant `pause_detail` from the JSON (history opens a gap
+row whenever a metric's reason or detail changes, so the detail never carries counters or times).
+`auxiliary_drive` shows the same when the epoch's teardown alone ended it. Polled C-CAN metrics
+carry the same reason. While checking, the detail is today's block text plus `checking_suffix`.
+That suffix appears on the status detail only.
+
+With the flag on, `active_drive.scan_tool_pause` (key `status_key`) carries `status_fields`:
+`state` (`none`, `checking` or `paused`), `resumes`, `resume_limit`, `quiet_needed_seconds`,
+`quiet_seconds` (observed quiet so far, null when not watching), `paused_at`,
+`last_tester_request_at`, `original_reason`, `last_outcome` and `last_outcome_at`. Times are ISO
+UTC; the dashboard converts them to local time. `last_outcome` is one of `not_scan_tool`,
+`unobserved`, `abandoned`, `engine_stopped`, `resumed`, `limit_reached` or
+`ineligible:<fact>`. With the flag off the key is absent. The object is refreshed once per
+collector cycle, and the dashboard reads it from the once-a-minute full status.
+
+The dashboard shows `scan_tool_connected` as "paused, another scan tool is connected" on the Drive
+helper and Odometer helper rows, "paused while another scan tool is connected" as the polled
+tiles' reason, and a "Scan tool pause" row on the Broker card
+(`dashboard/src/scanToolPause.helpers.js`).
+
+## Journal lines
+
+At startup with the flag on: `scan-tool resume enabled`. Then, prefixed `scan-tool-pause `:
+`checking (<reason>)`, `paused (<reason>)`, `not_scan_tool (<reason>)`, `unobserved (<reason>)`,
+`ineligible:<fact> (<reason>)`, `limit_reached (<reason>)`, `abandoned (<reason>)`,
+`engine_stopped (<reason>)`, `resumed (<n> of <resume_limit>)` and
+`watch stop timed out; resume deferred`.
+
+## Measured background traffic
+
+Measured from saved harvest output only, over 186 campaigns and about 50.8 h of engine-running
+time: only 10 genuine foreign tester windows exist. Seven look like the vehicle's own health check
+(2026-08-31 and 2026-09-24, each 1 to 14 minutes); three are long scan-tool sessions (two on
+2026-11-19 and the 2026-11-23 incident). The longest gap inside any of them is 81 s. Engine-running
+time inside a tester window plus 60 s is 0.7 % of the total, so the quiet rule is reachable
+practically always when no tool is attached. The roughly 1,200 `other_f1_traffic` windows in
+that saved output are the Pi's own once-a-minute `22 2185` oil-life reads, not foreign testers.
+
+Consequences. The van's own health check counts as tester traffic (its `22 21xx` TCM reads
+overlap AlfaOBD's, so content filtering is not possible): a sweep that starts during a pause delays
+the resume until 60 s after it ends, and a sweep inside the classification window after a genuine
+failure is mistaken for a scan tool, which the resume limit bounds to three extra helper runs. A
+tool that is connected but silent for 60 s resumes early, costs one helper run and, if it then
+talks to the PCM, one more stand-down.
+
+## Flag, activation and rollback
+
+The flag `--enable-scan-tool-resume` is off in code and is not in the tracked
+`systemd/van-telemetry.service` unit until activation. Flag off: no control object, no watch
+thread or socket, no status key, behaviour identical to the drive-long block. A broker that does
+not know the flag fails argument parsing, so the unit flag is installed only after the code is
+merged and running.
+
+1. Merge the reviewed code with the unit unchanged. The helpers and the helper/broker event
+   protocol are unchanged, so nothing else needs a handshake.
+2. Frontend-only dashboard deploy (allowed at any time). An old dashboard shows
+   "Scan tool connected" through its generic fallback; a new dashboard on an old broker leaves the
+   new entries unused.
+3. Activation: add the flag to `ExecStart` in `systemd/van-telemetry.service`, install the unit as
+   [systemd-install.md](systemd-install.md) says, `sudo systemctl daemon-reload`, then one guarded
+   restart: `s restart_broker` when parked, `s restart_broker --while-running` otherwise.
+4. Live checks: `systemctl show -p ExecStart van-telemetry.service` contains the flag; the journal
+   of that start has `scan-tool resume enabled`; `/v1/status` `active_drive.scan_tool_pause.state`
+   is `none`; all roles are listen-only (parked) or both helpers relaunched (running); no inhibits.
+5. Switch off: remove the flag from the unit, reinstall it, `daemon-reload`, guarded restart.
+   Code rollback: revert the merge commits, guarded restart, frontend deploy. Never start an old
+   broker while the unit still carries the flag. Nothing is written to disk, so there is nothing
+   to clean up.
+
+After the resume limit, or with the flag off, `s restart_broker --while-running` remains the
+manual way to bring polling back without an engine stop.
+
+## On-vehicle check
+
+With the owner present, the engine running and both helpers armed:
+
+1. Connect AlfaOBD to the PCM. Within about 20 s: the journal has `scan-tool-pause paused`,
+   `active_drive` is idle with reason `scan_tool_connected`, the dashboard's Drive helper row says
+   "Idle · paused, another scan tool is connected" and the polled tiles say "paused while another
+   scan tool is connected". The C-CAN TX packet counter (`ip -s link show <C-CAN channel>`) must
+   not move from the pause until the resume.
+2. Disconnect AlfaOBD. About 60 s after its last request: the journal has `resumed (1 of 3)`, both
+   helpers are armed again, values return, and the Broker card's "Scan tool pause" row says
+   "Resumed <time> (1 of 3 this engine run)".
+3. Optionally repeat once to see 2 of 3.
+4. Afterwards: no inhibits and a clean journal. Record the result under "Verification status".
+
+## Limits and out of scope
+
+- Detection works only while the helpers are stopped. While they are armed the Pi still polls
+  beside a tool on a module it does not poll, and beside an 11-bit-only tool on the PCM (the PCM
+  ignored one on 2026-11-23).
+- Not done: draining the PCM poller's receive queue or adding a deliberate trigger; B-CAN-only
+  stand-downs (the auxiliary helper's own failures); telling the van's health check from a scan
+  tool; persisting a pause across a broker restart; a Drive-page banner; resuming an interrupted
+  radar service run; any change to the hold, `restart_broker`, the drive DTC watch's semantics,
+  the helpers or the Mac dashboard.
+- A pause cannot coexist with a restoration latch, and USB drop recovery acts only on a latch, so
+  the two never overlap.
+
+## Where things live
+
+`tester_request_filters.py` (the filter set, shared with `drive_dtc_watch.py`);
+`scan_tool_pause.py` with `scan_tool_pause.json` (pure rules, vocabulary and numbers);
+`scan_tool_watch.py` (the receive-only watch and its evidence); `scan_tool_pause_control.py` (the
+broker-side state machine, journal lines and status object); the broker wiring in `broker.py`
+behind the flag (`broker_cli.py` owns the argument). Tests: `tests/test_scan_tool_pause.py`,
+`test_scan_tool_watch.py`, `test_scan_tool_pause_control.py`, `test_broker_scan_tool_pause.py`
+and the dashboard's `test/scanToolPause.test.mjs`.
+
+## Verification status
+
+Built and suite-green on 2026-11-23. Not yet activated. The on-vehicle AlfaOBD connect and
+disconnect check has not been run.
