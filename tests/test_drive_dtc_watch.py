@@ -56,6 +56,11 @@ def test_socket_filters_exact_format_and_tester_ranges():
     assert feed.closed and not sentinel.clean
 
 
+def test_shared_filters_are_the_drive_dtc_watch_set_unchanged():
+    assert watch.FILTERS == ((0x98DA00F0, 0xDFFF00F0), (0x98DB00F0, 0xDFFF00F0),
+                             (0x7DF, 0xC00007FF), (0x7E0, 0xC00007F8))
+
+
 def test_every_existing_helper_request_is_ours_only_with_local_flag():
     _clock, feed, sentinel = make_watch()
     for can_id, data in sentinel.signatures:

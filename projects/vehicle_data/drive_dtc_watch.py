@@ -14,16 +14,10 @@ import time
 from lib.modules import MODULES
 from projects.vehicle_data import drive_dtc_contract as contract
 from projects.vehicle_data import pcm_electrical as pcm, radar_alignment, radar_service_transport
+from projects.vehicle_data.tester_request_filters import FILTERS
 
 SO_RXQ_OVFL = getattr(socket, 'SO_RXQ_OVFL', 40)
 MAX_DRAIN_FRAMES = contract.LIMITS['watch_drain_frames']
-FLAGS_MASK = pcm.CAN_EFF_FLAG | pcm.CAN_RTR_FLAG
-# Linux routes filters whose mask includes ERR to its error-only receiver.
-# Keep ERR out so ordinary frames arrive; _observe rejects it in userspace.
-# Standard IDs must not match the low bits of an extended tester request.
-FILTERS = ((pcm.CAN_EFF_FLAG | 0x18DA00F0, FLAGS_MASK | 0x1FFF00F0),
-           (pcm.CAN_EFF_FLAG | 0x18DB00F0, FLAGS_MASK | 0x1FFF00F0),
-           (0x7DF, FLAGS_MASK | 0x7FF), (0x7E0, FLAGS_MASK | 0x7F8))
 
 
 def helper_request_signatures(rf_hub_profiles) -> frozenset:
