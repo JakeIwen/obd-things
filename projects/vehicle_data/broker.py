@@ -62,6 +62,7 @@ from projects.vehicle_data.can_availability import CanAvailability
 from projects.vehicle_data.usb_recovery_contract import ACTIVE_DRIVE, AUXILIARY_DRIVE, OWNED_INHIBITS
 from projects.vehicle_data.usb_recovery_model import BrokerGates
 from projects.vehicle_data.wake_state import wake_state_conflicts
+from projects.vehicle_data import scan_tool_pause_control
 from projects.vehicle_data.vehicle_state import (
     accepts_state_observation, initial_vehicle_state, needs_current_authority, passive_vehicle_state,
     preservation_authority, qualified_engine_state,
@@ -755,6 +756,7 @@ class TelemetryBroker:
         drive_dtc=None,
         fuel_floor_store=None,
         usb_drop_recovery=None,
+        scan_tool_pause=None,
     ):
         if acquirer is None:
             raise ValueError(
@@ -774,6 +776,7 @@ class TelemetryBroker:
         self.passive_powertrain_reader = passive_powertrain_reader
         self.display_receiver = display_receiver
         self.usb_drop_recovery = usb_drop_recovery
+        self.scan_tool_pause = scan_tool_pause
         self._auxiliary_thread: threading.Thread | None = None
         self._recovery_armed: set[str] = set()
         self._recent_recovery_errors: deque[str] = deque(maxlen=32)
@@ -1932,7 +1935,7 @@ class TelemetryBroker:
         *,
         interface_mode: str = "listen_only",
     ) -> None:
-        if reason not in ACTIVE_DRIVE_FAILURE_REASONS:
+        if reason not in ACTIVE_DRIVE_FAILURE_REASONS and reason != self._pause_reason:
             reason = "helper_failed"
         with self._lock:
             # Engine-running PCM metrics must become inactive immediately when
@@ -3045,6 +3048,8 @@ class TelemetryBroker:
     def _claim_helper_launch(self, helper: str) -> bool:
         """Claim a helper launch; False while held. Excludes a concurrent hold-on."""
         claimed = self._helper_hold.claim(helper)
+        if claimed and helper == "active_drive" and self.scan_tool_pause is not None:
+            self.scan_tool_pause.note_launch(self.radar_service.request_marker())
         if claimed and (recovery := self.usb_drop_recovery) is not None:
             with self._lock:
                 self._recovery_armed.discard(helper)
@@ -3097,6 +3102,7 @@ class TelemetryBroker:
 
     def _run_active_drive_if_ready(self) -> None:
         self._settle_helper_hold()
+        self._settle_scan_tool_pause()
         if not self.active_drive_enabled or self.active_drive_supervisor is None:
             return
         if self._active_drive_restoration_latched:
@@ -3159,6 +3165,53 @@ class TelemetryBroker:
         with claimed_run(lambda outcome: self._end_helper_run("active_drive", outcome)) as finished:
             self._supervise_drive_epoch(finished)
 
+    @property
+    def _pause_reason(self) -> str | None:
+        return None if self.scan_tool_pause is None else self.scan_tool_pause.reason
+
+    def _pause_detail(self, blocked_detail: str) -> str:
+        control = self.scan_tool_pause
+        return blocked_detail if control is None else control.detail_text(blocked_detail)
+
+    def _settle_scan_tool_pause(self) -> None:
+        """Advance the scan-tool pause and apply its decision to the blocks (collector thread)."""
+        if (control := self.scan_tool_pause) is None:
+            return
+        with self._lock:
+            block, auxiliary = self._active_drive_blocked_reason, self._auxiliary_drive_blocked_reason
+            latched = self._active_drive_restoration_latched or self._auxiliary_drive_restoration_latched
+        decision = control.settle(block_reason=block, auxiliary_reason=auxiliary, latched=latched,
+                                  running=self._passive_engine_evidence == "running")
+        status = control.status()
+        with self._lock:
+            if decision.action is scan_tool_pause_control.Action.MARK_PAUSED:
+                self._active_drive_blocked_reason = control.reason
+            elif decision.action is scan_tool_pause_control.Action.REVERT:
+                self._active_drive_blocked_reason = decision.reason
+                self._active_drive_blocked_detail = decision.detail
+            elif decision.action is scan_tool_pause_control.Action.RESUME:
+                self._active_drive_blocked_reason = self._active_drive_blocked_detail = None
+                left = self._auxiliary_drive_blocked_reason == decision.auxiliary_reason
+                if decision.clear_auxiliary and left:  # still the block the teardown left
+                    self._auxiliary_drive_blocked_reason = self._auxiliary_drive_blocked_detail = None
+            self._active_drive[scan_tool_pause_control.STATUS_KEY] = status
+
+    def _show_scan_tool_pause(self) -> bool:
+        """Show the pause instead of today's block; False when no pause is in effect."""
+        control = self.scan_tool_pause
+        if control is None or self._active_drive_blocked_reason != control.reason:
+            return False
+        active, auxiliary = control.display()
+        if active is None:
+            return False
+        with self._lock:
+            self._active_drive.update(active)
+            if (auxiliary is not None and self.auxiliary_drive_enabled
+                    and not self._auxiliary_drive_restoration_latched):
+                self._auxiliary_drive.update(auxiliary)
+        self._record_active_failure(control.reason, active["detail"])
+        return True
+
     def _clear_engine_run_blocks(self) -> None:
         """Lift both helpers' relaunch blocks once passive evidence ends the running epoch."""
         epoch_ended = (
@@ -3177,8 +3230,12 @@ class TelemetryBroker:
         if self._auxiliary_drive_blocked_reason is not None and epoch_ended:
             self._auxiliary_drive_blocked_reason = None
             self._auxiliary_drive_blocked_detail = None
+        if epoch_ended and self.scan_tool_pause is not None:
+            self.scan_tool_pause.end_engine_run()
 
     def _show_active_blocked(self) -> None:
+        if self._show_scan_tool_pause():
+            return
         blocked_detail = self._active_drive_blocked_detail or (
             "the prior active-drive helper ended without retained detail"
         )
@@ -3191,7 +3248,7 @@ class TelemetryBroker:
                 {
                     "state": "blocked_until_engine_stop",
                     "reason": self._active_drive_blocked_reason,
-                    "detail": display_detail,
+                    "detail": self._pause_detail(display_detail),
                     "interface_mode": "listen_only",
                 }
             )
@@ -3212,8 +3269,16 @@ class TelemetryBroker:
                 )
         if reason == "restoration_failed" or outcome.get("restored") is False:
             self._active_drive_restoration_latched = True
+        if self.scan_tool_pause is not None:
+            self.scan_tool_pause.on_active_end(
+                outcome, detail=self._active_drive_blocked_detail,
+                active_latched=self._active_drive_restoration_latched,
+                auxiliary_latched=self._auxiliary_drive_restoration_latched,
+                hold_active=self._helper_hold.active,
+                radar_marker=self.radar_service.request_marker(),
+                collector_stopping=self._collector_stop.is_set())
 
-    def _apply_auxiliary_end(self, outcome: dict[str, object]) -> None:
+    def _apply_auxiliary_end(self, outcome: dict[str, object], *, teardown: bool) -> None:
         """Record the validated B-CAN final: its relaunch block and any restoration latch."""
         reason = str(outcome.get("reason", "helper_failed"))
         if (
@@ -3228,6 +3293,9 @@ class TelemetryBroker:
                 )
         if reason == "restoration_failed" or outcome.get("restored") is False:
             self._auxiliary_drive_restoration_latched = True
+        if self.scan_tool_pause is not None:
+            self.scan_tool_pause.note_auxiliary_end(
+                outcome, teardown=teardown, latched=self._auxiliary_drive_restoration_latched)
 
     def _resume_bcan_passive(self) -> None:
         if self.display_receiver is not None:
@@ -3306,6 +3374,7 @@ class TelemetryBroker:
                     outcome = self.auxiliary_drive_supervisor.run(
                         self._helper_hold.stop_condition(auxiliary_stop)
                     )
+                    teardown = auxiliary_stop.is_set()  # ended by this epoch's teardown
                     try:
                         self.handle_auxiliary_drive_event(outcome)
                     except (KeyError, TypeError, ValueError) as exc:
@@ -3321,7 +3390,7 @@ class TelemetryBroker:
                             "interface_mode": "armed_diagnostic",
                         }
                         self.handle_auxiliary_drive_event(outcome)
-                    self._apply_auxiliary_end(outcome)
+                    self._apply_auxiliary_end(outcome, teardown=teardown)
                     finished.append(outcome)
 
             def supervise_auxiliary() -> None:
@@ -3622,6 +3691,8 @@ class TelemetryBroker:
             thread.join(max(0.0, deadline - time.monotonic()))
         if history_thread is not None:
             history_thread.join(max(0.0, deadline - time.monotonic()))
+        if self.scan_tool_pause is not None:
+            self.scan_tool_pause.close()
         with self._lock:
             if history_thread is None or not history_thread.is_alive():
                 self._history_thread = None
@@ -3841,6 +3912,7 @@ def main(argv=None) -> int:
         last_readings=last_readings,
         drive_dtc=DriveDtcControl.from_args(args),
         usb_drop_recovery=recovery,
+        scan_tool_pause=scan_tool_pause_control.from_args(args, interface_manager),
     )
     broker_holder["broker"] = broker
     from projects.vehicle_data.display_receivers import DisplayReceivers

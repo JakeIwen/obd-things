@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import pathlib
 
-from projects.vehicle_data import barometric_pressure as baro, usb_recovery_contract
+from projects.vehicle_data import barometric_pressure as baro, scan_tool_pause, usb_recovery_contract
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_SOCKET = "/run/van-telemetry/api.sock"
@@ -94,6 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="opt in to the fixed PCM barometric-pressure read during qualified drives",
     )
     parser.add_argument(usb_recovery_contract.FLAG, action="store_true", help=usb_recovery_contract.FLAG_HELP)
+    parser.add_argument(scan_tool_pause.FLAG, action="store_true", help=scan_tool_pause.FLAG_HELP)
     return parser
 
 

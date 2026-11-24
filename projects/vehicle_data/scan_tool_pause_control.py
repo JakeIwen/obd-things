@@ -19,6 +19,7 @@ from projects.vehicle_data import scan_tool_pause as pause
 from projects.vehicle_data.scan_tool_pause import Ineligible, Outcome, PauseRecord, PauseState
 
 ARGUMENT = pause.FLAG.removeprefix("--").replace("-", "_")
+STATUS_KEY = pause.STATUS_KEY  # re-exported for the broker
 JOURNAL_PREFIX = "scan-tool-pause"
 STARTUP_LINE = "scan-tool resume enabled"
 
@@ -234,7 +235,8 @@ class ScanToolPauseControl:
 
     def status(self) -> dict:
         with self._lock:
-            return pause.status_view(self._record, self._snapshot(), self._monotonic(), self._wall())
+            return pause.status_view(self._record, self._snapshot(), self._monotonic(),
+                                     self._wall())
 
 
 def from_args(args, manager, *, monotonic=time.monotonic) -> ScanToolPauseControl | None:
