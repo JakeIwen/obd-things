@@ -82,6 +82,7 @@
         "projects/vehicle_data/assistant_pairing.json",
         "projects/vehicle_data/custom_warnings.json",
         "projects/vehicle_data/drive_dtc.json",
+        "projects/vehicle_data/scan_tool_pause.json",
         "projects/vehicle_data/dtc_ignore.json",
         "projects/vehicle_data/dtc_research.json",
         "projects/vehicle_data/history_recent.json",

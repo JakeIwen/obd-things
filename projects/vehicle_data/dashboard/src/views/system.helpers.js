@@ -15,6 +15,7 @@ import { metricLabel } from "../warningContext.js";
 import { aimText, AZIMUTH_AIM_UNMAPPED, RADAR_AXES, fmtAngle, parkedChangeText, PARKED_CHANGE_TITLE, WINDOW_CHANGE_TITLES } from "../radarAim.js";
 import { anglesText, pointText, sinceReference } from "../radarReference.js";
 import { fmtAngleSigned } from "./driveMore.helpers.js";
+import { SCAN_TOOL_PAUSE, scanToolPauseRow } from "../scanToolPause.helpers.js";
 import { DOCS, obj, arr, num, str, wallMs, when, humanize, capital, plural, clip, createStableGate, agoText } from "./view.helpers.js";
 
 export { DOCS, wallMs, humanize, createStableGate, agoText, RADAR_AXES, fmtAngle };
@@ -250,6 +251,7 @@ const HELPER_REASONS = Object.freeze({
   engine_not_running: "waiting for the engine",
   engine_running: "engine running",
   disabled: "turned off",
+  [SCAN_TOOL_PAUSE.reason]: "paused, another scan tool is connected",
 });
 
 function helperRow(label, helper) {
@@ -324,6 +326,8 @@ export function brokerModel(full, nowMs) {
 
   const drive = helperRow("Drive helper", f.active_drive);
   if (drive) rows.push(drive);
+  const pauseRow = scanToolPauseRow(obj(f.active_drive) && f.active_drive.scan_tool_pause, nowMs);
+  if (pauseRow) rows.push(pauseRow);
   const aux = helperRow("Odometer helper", f.auxiliary_drive);
   if (aux) rows.push(aux);
 
@@ -616,6 +620,7 @@ const WHY_WORDS = Object.freeze({
   invalid_observation: "reading rejected as implausible",
   interface_down: "bus link down",
   rate_limited: "asked too recently",
+  [SCAN_TOOL_PAUSE.reason]: "paused while another scan tool is connected",
 });
 
 function whyWords(reason, detail) {
