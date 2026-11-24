@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "flag": "--enable-scan-tool-resume",
+  "flag_help": "pause the drive helpers instead of blocking them for the engine run when another scan tool is talking on C-CAN, and relaunch them once it has been quiet",
+  "reason": "scan_tool_connected",
+  "pause_detail": "paused while another scan tool is connected; polling resumes by itself once no tester request has been seen for the quiet period",
+  "checking_suffix": "; checking whether another scan tool is connected",
+  "states": ["none", "checking", "paused"],
+  "outcomes": ["not_scan_tool", "unobserved", "abandoned", "engine_stopped", "resumed", "limit_reached", "ineligible"],
+  "ineligible_facts": ["not_restored", "restoration_latched", "hold_active", "radar_service", "collector_stopping", "watch_start_failed"],
+  "limits": {
+    "classify_observed_seconds": 15,
+    "classify_deadline_seconds": 45,
+    "quiet_seconds": 60,
+    "resume_limit": 3,
+    "observation_gap_seconds": 2.0,
+    "watch_stop_seconds": 2.0,
+    "receive_timeout_seconds": 0.25,
+    "route_recheck_seconds": 1.0
+  },
+  "status_key": "scan_tool_pause",
+  "status_fields": ["state", "resumes", "resume_limit", "quiet_needed_seconds", "quiet_seconds", "paused_at", "last_tester_request_at", "original_reason", "last_outcome", "last_outcome_at"]
+}

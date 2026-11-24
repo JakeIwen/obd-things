@@ -32,6 +32,7 @@ PURE_MODULES = (
     "projects.vehicle_data.wake_state",
     "projects.vehicle_data.usb_recovery_contract",
     "projects.vehicle_data.usb_recovery_model",
+    "projects.vehicle_data.scan_tool_pause",
 )
 
 
