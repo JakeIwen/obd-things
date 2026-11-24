@@ -3106,22 +3106,7 @@ class TelemetryBroker:
             )
             return
         if self._passive_engine_evidence != "running":
-            epoch_ended = (
-                self._passive_engine_evidence == "stopped"
-                and self._passive_stop_evidence_streak >= 2
-            ) or (
-                self._passive_engine_evidence == "unknown"
-                and self._passive_unknown_evidence_streak >= 5
-            )
-            if (
-                self._active_drive_blocked_reason is not None
-                and epoch_ended
-            ):
-                self._active_drive_blocked_reason = None
-                self._active_drive_blocked_detail = None
-            if self._auxiliary_drive_blocked_reason is not None and epoch_ended:
-                self._auxiliary_drive_blocked_reason = None
-                self._auxiliary_drive_blocked_detail = None
+            self._clear_engine_run_blocks()
             with self._lock:
                 self._active_drive.update(
                     {
@@ -3159,26 +3144,7 @@ class TelemetryBroker:
             self._show_helpers_held()
             return
         if self._active_drive_blocked_reason is not None:
-            blocked_detail = self._active_drive_blocked_detail or (
-                "the prior active-drive helper ended without retained detail"
-            )
-            display_detail = (
-                f"{blocked_detail}; active-drive polling remains disabled until "
-                "qualified passive evidence observes the engine stop"
-            )
-            with self._lock:
-                self._active_drive.update(
-                    {
-                        "state": "blocked_until_engine_stop",
-                        "reason": self._active_drive_blocked_reason,
-                        "detail": display_detail,
-                        "interface_mode": "listen_only",
-                    }
-                )
-            self._record_active_failure(
-                self._active_drive_blocked_reason,
-                display_detail,
-            )
+            self._show_active_blocked()
             return
         if self.display_receiver is not None and not self.display_receiver.pause_passive():
             self.display_receiver.resume_passive()
@@ -3192,6 +3158,76 @@ class TelemetryBroker:
             return
         with claimed_run(lambda outcome: self._end_helper_run("active_drive", outcome)) as finished:
             self._supervise_drive_epoch(finished)
+
+    def _clear_engine_run_blocks(self) -> None:
+        """Lift both helpers' relaunch blocks once passive evidence ends the running epoch."""
+        epoch_ended = (
+            self._passive_engine_evidence == "stopped"
+            and self._passive_stop_evidence_streak >= 2
+        ) or (
+            self._passive_engine_evidence == "unknown"
+            and self._passive_unknown_evidence_streak >= 5
+        )
+        if (
+            self._active_drive_blocked_reason is not None
+            and epoch_ended
+        ):
+            self._active_drive_blocked_reason = None
+            self._active_drive_blocked_detail = None
+        if self._auxiliary_drive_blocked_reason is not None and epoch_ended:
+            self._auxiliary_drive_blocked_reason = None
+            self._auxiliary_drive_blocked_detail = None
+
+    def _show_active_blocked(self) -> None:
+        blocked_detail = self._active_drive_blocked_detail or (
+            "the prior active-drive helper ended without retained detail"
+        )
+        display_detail = (
+            f"{blocked_detail}; active-drive polling remains disabled until "
+            "qualified passive evidence observes the engine stop"
+        )
+        with self._lock:
+            self._active_drive.update(
+                {
+                    "state": "blocked_until_engine_stop",
+                    "reason": self._active_drive_blocked_reason,
+                    "detail": display_detail,
+                    "interface_mode": "listen_only",
+                }
+            )
+        self._record_active_failure(
+            self._active_drive_blocked_reason,
+            display_detail,
+        )
+
+    def _apply_active_end(self, outcome: dict[str, object]) -> None:
+        """Record the validated C-CAN final: its relaunch block and any restoration latch."""
+        reason = str(outcome.get("reason", "helper_failed"))
+        if outcome.get("restored") is True or reason in RELAUNCH_BLOCKING_REASONS:
+            with self._lock:
+                self._active_drive_blocked_reason = reason
+                self._active_drive_blocked_detail = str(
+                    outcome.get("detail")
+                    or "active-drive helper ended without detail"
+                )
+        if reason == "restoration_failed" or outcome.get("restored") is False:
+            self._active_drive_restoration_latched = True
+
+    def _apply_auxiliary_end(self, outcome: dict[str, object]) -> None:
+        """Record the validated B-CAN final: its relaunch block and any restoration latch."""
+        reason = str(outcome.get("reason", "helper_failed"))
+        if (
+            outcome.get("restored") is True
+            or reason in RELAUNCH_BLOCKING_REASONS
+        ):
+            with self._lock:
+                self._auxiliary_drive_blocked_reason = reason
+                self._auxiliary_drive_blocked_detail = str(
+                    outcome.get("detail")
+                    or "B-CAN auxiliary helper ended without detail"
+                )
+        if reason == "restoration_failed" or outcome.get("restored") is False:
+            self._auxiliary_drive_restoration_latched = True
 
     def _resume_bcan_passive(self) -> None:
         if self.display_receiver is not None:
@@ -3285,19 +3321,7 @@ class TelemetryBroker:
                             "interface_mode": "armed_diagnostic",
                         }
                         self.handle_auxiliary_drive_event(outcome)
-                    reason = str(outcome.get("reason", "helper_failed"))
-                    if (
-                        outcome.get("restored") is True
-                        or reason in RELAUNCH_BLOCKING_REASONS
-                    ):
-                        with self._lock:
-                            self._auxiliary_drive_blocked_reason = reason
-                            self._auxiliary_drive_blocked_detail = str(
-                                outcome.get("detail")
-                                or "B-CAN auxiliary helper ended without detail"
-                            )
-                    if reason == "restoration_failed" or outcome.get("restored") is False:
-                        self._auxiliary_drive_restoration_latched = True
+                    self._apply_auxiliary_end(outcome)
                     finished.append(outcome)
 
             def supervise_auxiliary() -> None:
@@ -3397,16 +3421,7 @@ class TelemetryBroker:
                 "interface_mode": "armed_diagnostic",
             }
             self.handle_active_drive_event(outcome)
-        reason = str(outcome.get("reason", "helper_failed"))
-        if outcome.get("restored") is True or reason in RELAUNCH_BLOCKING_REASONS:
-            with self._lock:
-                self._active_drive_blocked_reason = reason
-                self._active_drive_blocked_detail = str(
-                    outcome.get("detail")
-                    or "active-drive helper ended without detail"
-                )
-        if reason == "restoration_failed" or outcome.get("restored") is False:
-            self._active_drive_restoration_latched = True
+        self._apply_active_end(outcome)
         finished.append(outcome)
         self._arm_engine_off_voltage_after_helper(outcome)
         self._refresh_interface_status()
