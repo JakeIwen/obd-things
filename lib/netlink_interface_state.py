@@ -49,7 +49,9 @@ first line as the link flags and the last ``mtu N`` there, the first ``can
 ``LISTEN-ONLY`` in any ``<...>`` group. Anything in a reply that makes ``ip``
 print text the kernel attributes alone do not determine, or that the mapping
 above does not model, sends the call to ``ip``. :func:`_domain_problem` lists
-each rule and the iproute2 print it guards.
+each rule and the iproute2 print it guards; the host settings that also shape
+that text (the group-0 name and a CAN link plugin) are checked per call by
+:mod:`lib.iproute2_link_print_config`.
 
 Failures of the pure read: a kernel ``ENODEV`` answer is ``present=False``,
 the ``ip`` path's nonzero exit. Every reply that cannot be classified (another
@@ -69,6 +71,8 @@ from dataclasses import dataclass
 
 from lib import canbus
 from lib.canbus import CAN_FD_MTU, CLASSICAL_CAN_MTU, InterfaceState
+from lib.iproute2_link_print_config import HOST_LINK_PRINT_CONFIG
+from lib.iproute2_link_print_config import SAFE_TOKEN as _SAFE_TOKEN
 
 # Linux values from include/uapi/linux/{netlink,rtnetlink,if_link,if,
 # if_arp}.h and include/uapi/linux/can/netlink.h. In if_link.h's IFLA enum,
@@ -153,9 +157,6 @@ MSG_TRUNC = 0x20
 # prefix), never an ``if<N>`` index name, and fits IFNAMSIZ. Every other name
 # goes to ``ip``.
 NETLINK_CHANNEL = re.compile(r"can[0-9]{1,12}")
-# Driver- and kernel-supplied names that ``ip`` prints: no whitespace and no
-# ``<``/``>``, so none can form a token or group the ``canbus`` parser reads.
-_SAFE_TOKEN = re.compile(rb"[A-Za-z0-9_.:-]+")
 
 # The kernel queues the RTM_NEWLINK reply before the request's sendto returns
 # (rtnetlink handles a request synchronously in the sender's context), so the
@@ -198,17 +199,23 @@ def interface_state_netlink_or_ip(
     timeout=DEFAULT_TIMEOUT_SECONDS,
     socket_factory=None,
     clock=time.monotonic,
+    print_config=None,
 ):
     """Return ``channel``'s state from netlink inside the domain, else from ``ip``.
 
     ``ip_reader`` defaults to ``canbus.interface_state``, looked up per call;
     it runs on the calling thread and its result or exception passes through
-    unchanged. ``socket_factory`` and ``clock`` are the netlink read's seams.
+    unchanged. ``socket_factory``, ``clock`` and ``print_config`` are the
+    netlink read's seams (see :func:`read_netlink_link`).
     """
     if _channel_in_domain(channel):
         try:
             read = read_netlink_link(
-                channel, timeout=timeout, socket_factory=socket_factory, clock=clock
+                channel,
+                timeout=timeout,
+                socket_factory=socket_factory,
+                clock=clock,
+                print_config=print_config,
             )
         except Exception:
             # Any netlink fault, expected or not, is answered by ``ip`` so the
@@ -227,9 +234,7 @@ def netlink_interface_state(
     clock=time.monotonic,
 ):
     """Return ``channel``'s fail-closed :class:`InterfaceState` from one RTM_GETLINK."""
-    return read_netlink_link(
-        channel, timeout=timeout, socket_factory=socket_factory, clock=clock
-    ).state
+    return _read_link(channel, timeout, socket_factory, clock).state
 
 
 def read_netlink_link(
@@ -238,12 +243,27 @@ def read_netlink_link(
     timeout=DEFAULT_TIMEOUT_SECONDS,
     socket_factory=None,
     clock=time.monotonic,
+    print_config=None,
 ):
     """Return a :class:`NetlinkLinkRead` from one RTM_GETLINK, without fallback.
 
     ``socket_factory`` returns an unbound route socket (the seam the tests use
-    off Linux); ``clock`` drives the receive deadline.
+    off Linux); ``clock`` drives the receive deadline. ``print_config`` (an
+    object with ``problem()``, default this host's
+    :data:`~lib.iproute2_link_print_config.HOST_LINK_PRINT_CONFIG`) is asked,
+    for an in-domain reply, whether the host's ``ip`` would print the text the
+    mapping assumes.
     """
+    read = _read_link(channel, timeout, socket_factory, clock)
+    if read.fallback_reason is None:
+        config = HOST_LINK_PRINT_CONFIG if print_config is None else print_config
+        reason = config.problem()
+        if reason is not None:
+            return NetlinkLinkRead(read.state, reason)
+    return read
+
+
+def _read_link(channel, timeout, socket_factory, clock):
     name = _channel_bytes(channel)
     name_problem = None if _channel_in_domain(channel) else "name outside can<digits>"
     if not name or len(name) >= IFNAMSIZ:
@@ -569,7 +589,8 @@ def _top_problem(channel, ifi_type, top):
         if kind in top and not _safe_token(top[kind]):
             return label
     if top.get(IFLA_GROUP, bytes(4)) != bytes(4):
-        # A nonzero group prints a name from the host's iproute2 group file.
+        # Group names come from the host's iproute2 group file; only group 0's
+        # name is validated (lib.iproute2_link_print_config).
         return "link group"
     if top.get(IFLA_PROTO_DOWN, b"\0") != b"\0":
         return "protodown"  # "protodown on"

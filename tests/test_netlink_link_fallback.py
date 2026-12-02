@@ -17,6 +17,7 @@ from lib import netlink_interface_state as nl
 from lib.netlink_interface_state import interface_state_netlink_or_ip, read_netlink_link
 from tests.netlink_link_fixtures import (
     DOWN_FLAGS,
+    STANDARD_PRINT_CONFIG,
     FakeRouteSocket,
     Link,
     can_data,
@@ -73,7 +74,7 @@ class FallThroughTests(unittest.TestCase):
         fake = FakeRouteSocket(*replies, **fake_kwargs)
         spy = IpSpy(replace(IP_ANSWER, channel=channel) if isinstance(channel, str) else IP_ANSWER)
         result = interface_state_netlink_or_ip(
-            channel, ip_reader=spy, socket_factory=socket_factory or (lambda: fake)
+            channel, ip_reader=spy, socket_factory=socket_factory or (lambda: fake), print_config=STANDARD_PRINT_CONFIG
         )
         self.assertIs(result, spy.result)
         self.assertEqual(spy.calls, [(channel, threading.get_ident())])
@@ -81,7 +82,9 @@ class FallThroughTests(unittest.TestCase):
 
     def assert_reply_falls_through(self, link):
         """The link reads cleanly as netlink but lies outside the domain."""
-        read = read_netlink_link(link.name, socket_factory=lambda: FakeRouteSocket(reply_for(link)))
+        read = read_netlink_link(
+            link.name, socket_factory=lambda: FakeRouteSocket(reply_for(link)), print_config=STANDARD_PRINT_CONFIG
+        )
         self.assertIsNotNone(read.fallback_reason)
         self.assert_falls_through(reply_for(link), channel=link.name)
 
@@ -90,7 +93,7 @@ class FallThroughTests(unittest.TestCase):
         fake = FakeRouteSocket(reply_for(PASSIVE))
         spy = IpSpy()
         result = interface_state_netlink_or_ip(
-            "can0", ip_reader=spy, socket_factory=lambda: fake, clock=lambda: next(ticks)
+            "can0", ip_reader=spy, socket_factory=lambda: fake, clock=lambda: next(ticks), print_config=STANDARD_PRINT_CONFIG
         )
         self.assertIs(result, IP_ANSWER)
         self.assertEqual(len(spy.calls), 1)
@@ -231,7 +234,7 @@ class FallThroughTests(unittest.TestCase):
         error = OSError(errno.ENOENT, "No such file or directory: 'ip'")
         spy = IpSpy(error=error)
         with self.assertRaises(OSError) as raised:
-            interface_state_netlink_or_ip("can0", ip_reader=spy, socket_factory=FakeRouteSocket)
+            interface_state_netlink_or_ip("can0", ip_reader=spy, socket_factory=FakeRouteSocket, print_config=STANDARD_PRINT_CONFIG)
         self.assertIs(raised.exception, error)
         self.assertEqual(len(spy.calls), 1)
 
@@ -239,7 +242,9 @@ class FallThroughTests(unittest.TestCase):
         absent = replace(PASSIVE, name="can9")
         with mock.patch.object(canbus.subprocess, "run", return_value=completed_ip(absent, returncode=1)) as run:
             state = interface_state_netlink_or_ip(
-                "can9", socket_factory=lambda: FakeRouteSocket(lambda seq, pid: nlmsg_error(-errno.ENODEV, seq, pid))
+                "can9",
+                socket_factory=lambda: FakeRouteSocket(lambda seq, pid: nlmsg_error(-errno.ENODEV, seq, pid)),
+                print_config=STANDARD_PRINT_CONFIG,
             )
         run.assert_called_once()
         self.assertEqual(state, canbus.InterfaceState("can9", False, False, None, False, None, None, None, None))
@@ -249,7 +254,9 @@ class InDomainTests(unittest.TestCase):
     def answer(self, link):
         spy = IpSpy()
         fake = FakeRouteSocket(reply_for(link))
-        state = interface_state_netlink_or_ip(link.name, ip_reader=spy, socket_factory=lambda: fake)
+        state = interface_state_netlink_or_ip(
+            link.name, ip_reader=spy, socket_factory=lambda: fake, print_config=STANDARD_PRINT_CONFIG
+        )
         self.assertEqual(spy.calls, [])
         return state
 
@@ -282,7 +289,7 @@ class InDomainTests(unittest.TestCase):
                 canbus.subprocess, "run", return_value=completed_ip(link)
             ):
                 state = interface_state_netlink_or_ip(
-                    link.name, socket_factory=lambda link=link: FakeRouteSocket(reply_for(link))
+                    link.name, socket_factory=lambda link=link: FakeRouteSocket(reply_for(link)), print_config=STANDARD_PRINT_CONFIG
                 )
                 self.assertEqual(state, canbus.interface_state(link.name))
 

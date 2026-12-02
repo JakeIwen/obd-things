@@ -191,6 +191,26 @@ def completed_ip(link, returncode=0):
     )
 
 
+class FixedPrintConfig:
+    """A stand-in for the host's iproute2 print settings with a fixed verdict.
+
+    Every netlink test passes one, so no test reads the real host's iproute2
+    files; ``tests/test_iproute2_link_print_config.py`` tests the real check.
+    """
+
+    def __init__(self, problem=None):
+        self._problem = problem
+        self.calls = 0
+
+    def problem(self):
+        self.calls += 1
+        return self._problem
+
+
+# A host whose ``ip`` prints group 0 as ``default`` with its built-in CAN printer.
+STANDARD_PRINT_CONFIG = FixedPrintConfig()
+
+
 class FakeRouteSocket:
     """A route socket whose replies are built from the request it was sent.
 

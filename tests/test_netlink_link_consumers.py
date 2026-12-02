@@ -28,7 +28,7 @@ from projects.vehicle_data.can_interfaces import PassiveInterfaceManager
 from projects.vehicle_data.can_runtime import PassiveRoleReconciler, RoleAwareVoltageAcquirer
 from projects.vehicle_data.models import success
 from projects.vehicle_data.wake_state import wake_state_conflicts
-from tests.netlink_link_fixtures import DOWN_FLAGS, FakeKernel, Link
+from tests.netlink_link_fixtures import DOWN_FLAGS, STANDARD_PRINT_CONFIG, FakeKernel, Link
 from tests.test_can_role_resolver import FakeLocks, FakeSysfs
 
 FIXED = datetime(2026, 12, 1, tzinfo=timezone.utc)
@@ -56,7 +56,11 @@ class Rig:
         self.sysfs.add_default_layout()
         self.kernel = FakeKernel(links, netlink_faults=netlink_faults if netlink else ())
         reader = (
-            functools.partial(interface_state_netlink_or_ip, socket_factory=self.kernel.socket_factory)
+            functools.partial(
+                interface_state_netlink_or_ip,
+                socket_factory=self.kernel.socket_factory,
+                print_config=STANDARD_PRINT_CONFIG,
+            )
             if netlink
             else canbus.interface_state
         )

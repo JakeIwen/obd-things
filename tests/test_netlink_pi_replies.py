@@ -14,7 +14,7 @@ from unittest import mock
 
 from lib import canbus
 from lib import netlink_interface_state as nl
-from tests.netlink_link_fixtures import FakeRouteSocket
+from tests.netlink_link_fixtures import STANDARD_PRINT_CONFIG, FakeRouteSocket
 
 FIXTURE = Path(__file__).with_name("fixtures") / "pi_can_link_replies.json"
 LINKS = json.loads(FIXTURE.read_text())["links"]
@@ -41,7 +41,9 @@ class PiReplyTests(unittest.TestCase):
         self.assertEqual(sorted(LINKS), ["can0", "can1", "can2", "can3"])
         for name in LINKS:
             with self.subTest(name):
-                read = nl.read_netlink_link(name, socket_factory=lambda name=name: replayed(name))
+                read = nl.read_netlink_link(
+                    name, socket_factory=lambda name=name: replayed(name), print_config=STANDARD_PRINT_CONFIG
+                )
                 self.assertIsNone(read.fallback_reason)
                 self.assertEqual(read.state, ip_state(name))
 
@@ -51,7 +53,7 @@ class PiReplyTests(unittest.TestCase):
         for name in LINKS:
             with self.subTest(name):
                 state = nl.interface_state_netlink_or_ip(
-                    name, ip_reader=no_ip, socket_factory=lambda name=name: replayed(name)
+                    name, ip_reader=no_ip, socket_factory=lambda name=name: replayed(name), print_config=STANDARD_PRINT_CONFIG
                 )
                 self.assertEqual(state, ip_state(name))
 

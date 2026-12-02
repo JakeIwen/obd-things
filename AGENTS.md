@@ -323,7 +323,9 @@ code without changing behaviour. Old import paths remain as shims, so existing i
   `lib/netlink_interface_state.py`: `interface_state_netlink_or_ip` answers from one in-process
   `RTM_GETLINK` only inside a runtime-checked domain and otherwise returns or raises exactly what
   `canbus.interface_state` (`ip`) does; `read_netlink_link` is the pure read. Nothing calls them
-  yet. `python3 -m tools.link_state_compare` compares `ip` with the pure read read-only on live
+  yet. `lib/iproute2_link_print_config.py` is the per-call check of the host settings that change
+  `ip`'s text for a CAN link (group 0's name from the iproute2 group file, a `link_can.so`
+  plugin or `IP_LIB_DIR`); the wrapper answers from netlink only when it reports none. `python3 -m tools.link_state_compare` compares `ip` with the pure read read-only on live
   interfaces; the integration plan is `.agent/handoffs/broker-netlink-plan.md`.
 - For future refactors, run the old-tree/new-tree output scripts in `tests/*_oracle.py`:
   - `tests/gate_oracle.py` records every `--execute`/`--confirm-*` path of 16 tools (882 runs,
