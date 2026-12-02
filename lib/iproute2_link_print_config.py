@@ -18,8 +18,9 @@
   ``${IP_LIB_DIR:-LIBDIR/ip}/link_can.so`` before the built-in
   ``can_print_opt``. A plugin prints whatever it likes, so its presence, or
   ``IP_LIB_DIR`` in the environment ``ip`` would inherit, sends the call to
-  ``ip``. Debian builds with ``LIBDIR`` ``/usr/lib/<multiarch>``, upstream's
-  default is ``/usr/lib``; both are checked.
+  ``ip``. Upstream's ``LIBDIR`` is ``/usr/lib``; Debian's build passes
+  ``dh_auto_configure``'s ``--libdir``, ``/usr/lib/<multiarch>``, which
+  ``configure`` accepts. Both are checked.
 
 The group file each version reads (no ``group.d`` directory in either):
 
