@@ -225,10 +225,20 @@ All read-only; none opens a CAN socket or changes a link.
    `python3 -m unittest tests.test_netlink_interface_state tests.test_netlink_link_fallback
    tests.test_link_state_compare` (the real-kernel class runs there), then
    `python3 -m tools.link_state_compare can0 can1 can2 can3 --repeat 60 --interval 1`.
-   Expect `MATCH (240/240 samples agree)` and `broker reader: 240/240 from netlink`. Every
-   `ip (<label>)` sample must be explained before a restart (it costs CPU, not correctness).
-   Run it parked with the roles passive-ready and the spare down, and, if a drive is happening
-   anyway, once while a helper holds a role armed.
+   Acceptance needs both lines: `MATCH (240/240 samples agree)`, and `broker reader:` showing
+   every sample of the passive-ready links and the down spare answered from netlink
+   (`240/240 from netlink` for these four). A run that matches while answering from `ip` is a
+   failed acceptance, not a pass: the reader would then save nothing, and the cause (a domain
+   check refusing real replies) must be found and fixed first. Any `ip (<label>)` sample must be
+   explained before a restart. Run it parked with the roles passive-ready and the spare down,
+   and, if a drive is happening anyway, once while a helper holds a role armed.
+   Why this is required: the first Pi run (2026-12-02, kernel 6.12.62+rpt-rpi-v8, commit
+   e60408f) gave `MATCH (120/120)` but `broker reader: 0/120 from netlink`, every sample
+   labelled `index move`. Six `IFLA_*` constants after `IFLA_IF_NETNSID` were one too high
+   (the header's `IFLA_TARGET_NETNSID` alias had been counted as a value), so `IFLA_MIN_MTU` (50)
+   was refused as `IFLA_NEW_IFINDEX`. `tests/test_netlink_pi_replies.py` now replays those
+   kernel replies (`tests/fixtures/pi_can_link_replies.json`) and requires a netlink answer
+   equal to the captured `ip -details` text.
 4. Baseline for the after-comparison, under a recorded workload (vehicle state, which display
    receivers are running, collector interval, voltage and powertrain acquisitions in the window):
    - CPU: `cat /sys/fs/cgroup/system.slice/van-telemetry.service/cpu.stat` at the start and end
