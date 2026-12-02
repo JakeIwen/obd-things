@@ -320,6 +320,10 @@ code without changing behaviour. Old import paths remain as shims, so existing i
 - Shared helpers: `lib/candump_io.py`, `lib/capture_pipeline.py` (passive capture engine),
   `lib/broadcast_signals.py` (fixed broadcast decodes and frame IDs), `lib/reports.py`,
   `lib/cli_gates.py`, `lib/uds_session.py`, `lib/diagnostic_preflight.py`, `lib/timeutil.py`.
+  `lib/netlink_interface_state.py` returns `canbus.interface_state`'s `InterfaceState` from one
+  in-process `RTM_GETLINK` (no `ip` process); nothing calls it yet. `python3 -m
+  tools.link_state_compare` compares the two readers read-only on live interfaces; the
+  integration plan is `.agent/handoffs/broker-netlink-plan.md`.
 - For future refactors, run the old-tree/new-tree output scripts in `tests/*_oracle.py`:
   - `tests/gate_oracle.py` records every `--execute`/`--confirm-*` path of 16 tools (882 runs,
     CAN/ADB/process boundaries replaced by a sentinel); compare two runs with `--compare OLD NEW`.
