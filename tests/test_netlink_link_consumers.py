@@ -11,7 +11,9 @@ netlink read must never become a new trigger for any of them.
 
 import contextlib
 import functools
+import os
 import shutil
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -20,7 +22,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from lib import can_wake, canbus
+from lib import can_wake, canbus, diagnostic_safety
 from lib.can_role_resolver import SysfsCanRoleResolver
 from lib.netlink_interface_state import interface_state_netlink_or_ip
 from projects.vehicle_data.can_availability import CAN_ADAPTER_MISSING, CanAvailability
@@ -32,6 +34,19 @@ from tests.netlink_link_fixtures import DOWN_FLAGS, STANDARD_PRINT_CONFIG, FakeK
 from tests.test_can_role_resolver import FakeLocks, FakeSysfs
 
 FIXED = datetime(2026, 12, 1, tzinfo=timezone.utc)
+# The checkout's own tmp/ (locks and service state), read before any rig redirects it.
+CHECKOUT_TMP = os.path.realpath(os.path.join(diagnostic_safety.REPO, "tmp"))
+_recorded_paths = None  # a list while PrivateStateTests records file access
+
+
+def _record_file_access(event, args):
+    # An audit hook cannot be removed, so it stays inert unless a test records.
+    if _recorded_paths is not None and event in ("open", "os.mkdir") and args:
+        if isinstance(args[0], (str, bytes, os.PathLike)):
+            _recorded_paths.append(os.fsdecode(args[0]))
+
+
+sys.addaudithook(_record_file_access)
 BITRATES = {"can7": 500000, "can2": 125000, "can9": 500000, "can11": 500000}
 
 
@@ -73,6 +88,11 @@ class Rig:
         )
         self.stack = contextlib.ExitStack()
         self.stack.enter_context(mock.patch.object(canbus.subprocess, "run", side_effect=self.kernel.run))
+        # The real scheduling turns (can_handoff.passive_turn, taken before the
+        # manager) run against a private lock directory, so a live holder in
+        # the checkout's tmp/locks can neither change an outcome nor contend.
+        self.lock_dir = root.parent / "locks"
+        self.stack.enter_context(mock.patch.object(diagnostic_safety, "LOCK_DIR", str(self.lock_dir)))
 
     def rename(self, old, new):
         """Renumber a netdev, which changes the topology generation."""
@@ -284,6 +304,32 @@ class WakeIfAsleepDifferentialTests(unittest.TestCase):
         result = self.run_case(None)
         self.assertEqual(result["buses"], ["b-can"])
         self.assertEqual(result["wakes"], 1)
+
+
+class PrivateStateTests(unittest.TestCase):
+    """The rigs take real scheduling turns, but only in their own temporary directory."""
+
+    def test_no_scenario_touches_the_checkout_tmp(self):
+        global _recorded_paths
+        _recorded_paths = []
+        try:
+            WakeIfAsleepDifferentialTests().run_case(ready("can7"))
+            WakeIfAsleepDifferentialTests().run_case(None)
+            AvailabilityDifferentialTests().run_case(None)
+            reconcile = ReconcileDifferentialTests()
+            run_twice(
+                reconcile,
+                reconcile.reconcile_scenario([lambda rig: None, reconcile.make_actionable]),
+                parked_links(),
+                {"can7"},
+            )
+        finally:
+            recorded, _recorded_paths = _recorded_paths, None
+        paths = [os.path.realpath(path) for path in recorded]
+        leaked = [p for p in paths if p == CHECKOUT_TMP or p.startswith(CHECKOUT_TMP + os.sep)]
+        self.assertEqual(leaked, [])
+        turns = [p for p in paths if os.path.basename(p).startswith("active-diagnostics-can-handoff-")]
+        self.assertTrue(turns, "the real passive turn should have run in the rig's lock directory")
 
 
 if __name__ == "__main__":
