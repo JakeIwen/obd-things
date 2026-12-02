@@ -7,8 +7,10 @@ for ``lib.canbus.interface_state``'s regexes, so a test can feed the same link
 to both readers and require the same ``InterfaceState``.
 """
 
+import errno
 import struct
 import subprocess
+import threading
 from dataclasses import dataclass, field
 
 from lib import netlink_interface_state as nl
@@ -61,6 +63,9 @@ class Link:
     bitrate: int | None = 500000
     bitrate_const: tuple[int, ...] | None = None
     extra_data: dict = field(default_factory=dict)
+    # Further top-level attributes, type -> payload, appended after the rest.
+    extra_top: dict = field(default_factory=dict)
+    ifi_type: int = nl.ARPHRD_CAN
 
 
 def u32(value):
@@ -97,7 +102,7 @@ def can_data(link):
 def link_payload(link, *, reply_name=None):
     """The RTM_NEWLINK body: ifinfomsg plus attributes."""
     name = (reply_name if reply_name is not None else link.name).encode()
-    out = nl.IFINFOMSG.pack(0, 280, link.index, link.flags, 0)
+    out = nl.IFINFOMSG.pack(0, link.ifi_type, link.index, link.flags, 0)
     out += attr(nl.IFLA_IFNAME, name + b"\0")
     if link.mtu is not None:
         out += attr(nl.IFLA_MTU, u32(link.mtu))
@@ -108,6 +113,8 @@ def link_payload(link, *, reply_name=None):
         if link.has_data:
             info += attr(nl.IFLA_INFO_DATA, can_data(link), nested=True)
         out += attr(nl.IFLA_LINKINFO, info, nested=True)
+    for kind, payload in link.extra_top.items():
+        out += attr(kind, payload)
     return out
 
 
@@ -232,3 +239,49 @@ class FakeRouteSocket:
 
     def close(self):
         self.closed = True
+
+
+class FakeKernel:
+    """Links answered both ways: route-socket replies and ``ip -details`` runs.
+
+    ``links`` maps a name to a :class:`Link`; a missing name is no such device
+    (ENODEV over netlink, exit 1 from ``ip``). Names in ``netlink_faults`` get
+    a route socket whose reply never arrives. Mutate both between reads to
+    change the kernel. Each ``ip`` run is recorded with the thread it ran on.
+    """
+
+    def __init__(self, links, *, netlink_faults=()):
+        self.links = dict(links)
+        self.netlink_faults = set(netlink_faults)
+        self.ip_runs = []
+        self.netlink_reads = []
+
+    def socket_factory(self):
+        return _KernelSocket(self)
+
+    def run(self, argv, **_kwargs):
+        name = argv[-1]
+        self.ip_runs.append((name, threading.get_ident()))
+        link = self.links.get(name)
+        if link is None:
+            return subprocess.CompletedProcess(argv, 1, "", f'Device "{name}" does not exist.\n')
+        return subprocess.CompletedProcess(argv, 0, ip_details_text(link), "")
+
+
+class _KernelSocket(FakeRouteSocket):
+    def __init__(self, kernel):
+        super().__init__()
+        self.kernel = kernel
+
+    def sendto(self, data, address):
+        super().sendto(data, address)
+        body = data[nl.NLMSG_HDR.size + nl.IFINFOMSG.size :]
+        name = nl._attributes(body)[nl.IFLA_IFNAME].rstrip(b"\0").decode()
+        self.kernel.netlink_reads.append(name)
+        if name in self.kernel.netlink_faults:
+            return
+        link = self.kernel.links.get(name)
+        if link is None:
+            self.replies.append(lambda seq, pid: nlmsg_error(-errno.ENODEV, seq, pid))
+        else:
+            self.replies.append(lambda seq, pid: newlink(link, seq, pid))

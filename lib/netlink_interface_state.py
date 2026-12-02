@@ -1,10 +1,21 @@
 """Read one SocketCAN link's :class:`~lib.canbus.InterfaceState` over rtnetlink.
 
-``netlink_interface_state(channel)`` sends one ``RTM_GETLINK`` request for the
-interface name and returns the value ``lib.canbus.interface_state`` derives from
-``ip -details link show <channel>``, without starting a process. It is read-only:
-the route socket it opens can only ask the kernel for link attributes, and it
-opens no CAN socket.
+Two entry points:
+
+- ``interface_state_netlink_or_ip(channel)`` is the reader a caller injects in
+  place of ``lib.canbus.interface_state``. It answers from one in-process
+  ``RTM_GETLINK`` only when every step succeeds inside a runtime-checked domain
+  (below); in every other case it calls ``canbus.interface_state(channel)`` on
+  the calling thread and returns or raises exactly what that ``ip`` path does.
+  No failure outcome and no ``present=False`` originates from netlink, so a
+  consumer sees either a value provably equal to the ``ip`` path's or the
+  ``ip`` path's own result.
+- ``netlink_interface_state(channel)`` / ``read_netlink_link(channel)`` are the
+  pure netlink read, with no fallback. The live comparison tool uses them; the
+  broker should not.
+
+The netlink read is read-only: the route socket can only ask the kernel for
+link attributes, and no CAN socket is opened.
 
 Each field follows what iproute2 prints and the ``canbus`` regexes then match
 (iproute2 6.1 and 6.15 print these identically: ``ip/ipaddress.c``
@@ -31,26 +42,37 @@ Each field follows what iproute2 prints and the ``canbus`` regexes then match
 The CAN fields are read only when ``IFLA_INFO_KIND`` is exactly ``can`` and the
 link carries ``IFLA_INFO_DATA``; ``ip`` prints CAN options only then.
 
-Failures keep today's fail-closed outcomes. A kernel ``ENODEV`` answer is the
-``ip`` path's nonzero exit, ``present=False``. Every reply this module cannot
-classify (another kernel error, a truncated, malformed or unexpected message, a
-reply for another interface, a socket error or the receive deadline) raises
-:class:`LinkStateReadError`, an ``OSError``, which is what the ``ip`` path raises
-when it cannot run ``ip``; no caller sees a new exception type.
+The domain in which the wrapper takes the netlink answer exists because the
+``canbus`` parser reads free text: it takes the last ``<...>`` group on the
+first line as the link flags and the last ``mtu N`` there, the first ``can
+<...>``, ``bitrate N``, ``state`` and ``restart-ms N`` anywhere, and
+``LISTEN-ONLY`` in any ``<...>`` group. Anything in a reply that makes ``ip``
+print text the kernel attributes alone do not determine, or that the mapping
+above does not model, sends the call to ``ip``. :func:`_domain_problem` lists
+each rule and the iproute2 print it guards.
+
+Failures of the pure read: a kernel ``ENODEV`` answer is ``present=False``,
+the ``ip`` path's nonzero exit. Every reply that cannot be classified (another
+kernel error, a truncated, malformed or unexpected message, a reply for
+another interface, a socket error or the receive deadline) raises
+:class:`LinkStateReadError`, an ``OSError``.
 """
 
 import errno
 import itertools
 import os
+import re
 import socket
 import struct
 import time
+from dataclasses import dataclass
 
+from lib import canbus
 from lib.canbus import CAN_FD_MTU, CLASSICAL_CAN_MTU, InterfaceState
 
-# Linux values from include/uapi/linux/{netlink,rtnetlink,if_link,if}.h and
-# include/uapi/linux/can/netlink.h. The socket module lacks most of them, and
-# macOS (where the tests run) has no AF_NETLINK at all.
+# Linux values from include/uapi/linux/{netlink,rtnetlink,if_link,if,
+# if_arp}.h and include/uapi/linux/can/netlink.h. The socket module lacks most
+# of them, and macOS (where the tests run) has no AF_NETLINK at all.
 AF_NETLINK = 16
 AF_UNSPEC = 0
 NETLINK_ROUTE = 0
@@ -66,23 +88,49 @@ RTA_HDR = struct.Struct("=HH")  # len, type
 NLA_F_NESTED = 0x8000
 IFF_UP = 0x1
 IFNAMSIZ = 16
+ARPHRD_CAN = 280
+MAX_ERRNO = 4095  # include/linux/err.h; a larger code is not an errno
 IFLA_IFNAME = 3
 IFLA_MTU = 4
+IFLA_LINK = 5
+IFLA_QDISC = 6
+IFLA_MASTER = 10
 IFLA_LINKINFO = 18
+IFLA_IFALIAS = 20
+IFLA_VFINFO_LIST = 22
+IFLA_GROUP = 27
 IFLA_EXT_MASK = 29
+IFLA_LINK_NETNSID = 37
+IFLA_PHYS_PORT_NAME = 38
+IFLA_PROTO_DOWN = 39
+IFLA_XDP = 43
+IFLA_EVENT = 44
+IFLA_NEW_NETNSID = 45
+IFLA_NEW_IFINDEX = 50
+IFLA_PROP_LIST = 53
+IFLA_ALT_IFNAME = 54
+IFLA_PROTO_DOWN_REASON = 56
+IFLA_PARENT_DEV_NAME = 57
+IFLA_PARENT_DEV_BUS_NAME = 58
+IFLA_XDP_ATTACHED = 2
 IFLA_INFO_KIND = 1
 IFLA_INFO_DATA = 2
+IFLA_INFO_SLAVE_KIND = 4
+IFLA_INFO_SLAVE_DATA = 5
 RTEXT_FILTER_VF = 1 << 0
 RTEXT_FILTER_SKIP_STATS = 1 << 3
 IFLA_CAN_BITTIMING = 1
+IFLA_CAN_BITTIMING_CONST = 2
 IFLA_CAN_STATE = 4
 IFLA_CAN_CTRLMODE = 5
 IFLA_CAN_RESTART_MS = 6
+IFLA_CAN_DATA_BITTIMING_CONST = 10
 IFLA_CAN_BITRATE_CONST = 13
 CAN_CTRLMODE_LISTENONLY = 0x02
 CAN_CTRLMODE_ONE_SHOT = 0x08
 CAN_CTRLMODE_FD = 0x20
 CAN_BITTIMING_SIZE = 32  # struct can_bittiming: eight __u32
+CAN_BITTIMING_CONST_SIZE = 48  # struct can_bittiming_const: char name[16] + eight __u32
 CAN_CTRLMODE_SIZE = 8  # struct can_ctrlmode: __u32 mask, __u32 flags
 NLMSGERR_SIZE = 20  # struct nlmsgerr: int error + the echoed nlmsghdr
 # Indexed by enum can_state; iproute2's can_state_names.
@@ -97,12 +145,21 @@ CAN_STATE_NAMES = (
 # Linux include/linux/socket.h; socket.MSG_TRUNC is 0x10 on macOS.
 MSG_TRUNC = 0x20
 
+# Names the wrapper sends over netlink. ``can`` plus digits is never an ``ip``
+# keyword or keyword prefix (``ip`` matches keywords such as ``help`` by
+# prefix), never an ``if<N>`` index name, and fits IFNAMSIZ. Every other name
+# goes to ``ip``.
+NETLINK_CHANNEL = re.compile(r"can[0-9]{1,12}")
+# Driver- and kernel-supplied names that ``ip`` prints: no whitespace and no
+# ``<``/``>``, so none can form a token or group the ``canbus`` parser reads.
+_SAFE_TOKEN = re.compile(rb"[A-Za-z0-9_.:-]+")
+
 # The kernel queues the RTM_NEWLINK reply before the request's sendto returns
 # (rtnetlink handles a request synchronously in the sender's context), so the
-# receive should never wait. The bound only stops an unexpected socket state
-# from stalling the broker's 1 s collector cycle or a display receiver's 1 s
-# route check; it is well under both. A sendto blocked on the kernel's rtnl
-# lock is not bounded, exactly as the ``ip`` process it replaces was not.
+# receive should never wait. The bound, which starts after sendto returns,
+# only stops an unexpected socket state from stalling the caller; the wrapper
+# then runs ``ip``. A sendto blocked on the kernel's rtnl lock is not bounded,
+# exactly as the ``ip`` process is not.
 DEFAULT_TIMEOUT_SECONDS = 0.5
 # A CAN link's reply with statistics skipped is about 1 KiB; MSG_TRUNC still
 # rejects anything larger rather than parsing part of it.
@@ -119,6 +176,46 @@ class LinkStateReadError(OSError):
     """
 
 
+@dataclass(frozen=True)
+class NetlinkLinkRead:
+    """One pure netlink read and whether the wrapper would answer from it.
+
+    ``fallback_reason`` is None when the read is inside the domain; otherwise
+    it is a fixed label (no interface data) naming why ``ip`` would answer.
+    """
+
+    state: InterfaceState
+    fallback_reason: str | None
+
+
+def interface_state_netlink_or_ip(
+    channel,
+    *,
+    ip_reader=None,
+    timeout=DEFAULT_TIMEOUT_SECONDS,
+    socket_factory=None,
+    clock=time.monotonic,
+):
+    """Return ``channel``'s state from netlink inside the domain, else from ``ip``.
+
+    ``ip_reader`` defaults to ``canbus.interface_state``, looked up per call;
+    it runs on the calling thread and its result or exception passes through
+    unchanged. ``socket_factory`` and ``clock`` are the netlink read's seams.
+    """
+    if _channel_in_domain(channel):
+        try:
+            read = read_netlink_link(
+                channel, timeout=timeout, socket_factory=socket_factory, clock=clock
+            )
+        except Exception:
+            # Any netlink fault, expected or not, is answered by ``ip`` so the
+            # caller sees today's outcome rather than a new failure.
+            read = None
+        if read is not None and read.fallback_reason is None:
+            return read.state
+    return (ip_reader or canbus.interface_state)(channel)
+
+
 def netlink_interface_state(
     channel,
     *,
@@ -126,18 +223,31 @@ def netlink_interface_state(
     socket_factory=None,
     clock=time.monotonic,
 ):
-    """Return ``channel``'s fail-closed :class:`InterfaceState` from one RTM_GETLINK.
+    """Return ``channel``'s fail-closed :class:`InterfaceState` from one RTM_GETLINK."""
+    return read_netlink_link(
+        channel, timeout=timeout, socket_factory=socket_factory, clock=clock
+    ).state
+
+
+def read_netlink_link(
+    channel,
+    *,
+    timeout=DEFAULT_TIMEOUT_SECONDS,
+    socket_factory=None,
+    clock=time.monotonic,
+):
+    """Return a :class:`NetlinkLinkRead` from one RTM_GETLINK, without fallback.
 
     ``socket_factory`` returns an unbound route socket (the seam the tests use
     off Linux); ``clock`` drives the receive deadline.
     """
     name = _channel_bytes(channel)
+    name_problem = None if _channel_in_domain(channel) else "name outside can<digits>"
     if not name or len(name) >= IFNAMSIZ:
         # The kernel rejects such names (IFLA_IFNAME is at most IFNAMSIZ-1),
         # and the ``ip`` path reports them as absent.
-        return _absent(channel)
+        return NetlinkLinkRead(_absent(channel), name_problem)
     sequence = next(_SEQUENCE) & 0xFFFFFFFF
-    deadline = clock() + timeout
     try:
         sock = (socket_factory or _open_route_socket)()
     except OSError as exc:
@@ -149,12 +259,19 @@ def netlink_interface_state(
             sock.sendto(_getlink_request(name, sequence), (0, 0))
         except OSError as exc:
             raise _wrapped(exc, "cannot send RTM_GETLINK") from exc
-        reply = _receive_reply(sock, sequence, port_id, deadline, clock)
+        # The bound covers the wait for the reply only, so a slow send cannot
+        # discard a reply the kernel has already queued.
+        reply = _receive_reply(sock, sequence, port_id, clock() + timeout, clock)
     finally:
         sock.close()
     if reply is None:
-        return _absent(channel)
-    return _link_state(channel, reply)
+        return NetlinkLinkRead(_absent(channel), name_problem or "kernel answered ENODEV")
+    state, problem = _link_state(channel, reply)
+    return NetlinkLinkRead(state, name_problem or problem)
+
+
+def _channel_in_domain(channel):
+    return isinstance(channel, str) and NETLINK_CHANNEL.fullmatch(channel) is not None
 
 
 def _channel_bytes(channel):
@@ -223,12 +340,16 @@ def _messages(data):
 
 
 def _receive_reply(sock, sequence, port_id, deadline, clock):
-    """Return the RTM_NEWLINK payload for ``sequence``, or None for ENODEV."""
-    link = None
+    """Return the RTM_NEWLINK payload for ``sequence``, or None for ENODEV.
+
+    Linux answers a single-link RTM_GETLINK (``rtnl_getlink``) with exactly one
+    non-multipart RTM_NEWLINK, or one NLMSG_ERROR, in a datagram of its own on
+    this fresh socket. Any other kernel datagram is refused.
+    """
     while True:
         remaining = deadline - clock()
         if remaining <= 0:
-            raise LinkStateReadError(errno.ETIMEDOUT, "no complete RTM_GETLINK reply in time")
+            raise LinkStateReadError(errno.ETIMEDOUT, "no RTM_GETLINK reply in time")
         try:
             sock.settimeout(remaining)
             data, _ancillary, flags, address = sock.recvmsg(RECEIVE_BUFFER_BYTES)
@@ -240,20 +361,19 @@ def _receive_reply(sock, sequence, port_id, deadline, clock):
             raise LinkStateReadError(errno.EMSGSIZE, "truncated rtnetlink reply")
         if not address or address[0] != 0:
             continue  # not from the kernel; iproute2's rtnl_talk skips these too
-        for kind, msg_flags, seq, pid, payload in _messages(data):
-            if seq != sequence or pid != port_id:
-                continue  # another request's message
-            if kind == NLMSG_ERROR:
-                return _kernel_error(payload)
-            if kind == NLMSG_DONE and link is not None:
-                return link
-            if kind != RTM_NEWLINK:
-                raise _malformed(f"unexpected message type {kind}")
-            if link is not None:
-                raise _malformed("more than one link in a single-link reply")
-            link = payload
-            if not msg_flags & NLM_F_MULTI:
-                return link
+        messages = _messages(data)
+        if len(messages) != 1:
+            raise _malformed(f"{len(messages)} messages where exactly one was expected")
+        kind, msg_flags, seq, pid, payload = messages[0]
+        if seq != sequence or pid != port_id:
+            raise _malformed("reply for another request")
+        if kind == NLMSG_ERROR:
+            return _kernel_error(payload)
+        if kind != RTM_NEWLINK:
+            raise _malformed(f"unexpected message type {kind}")
+        if msg_flags & NLM_F_MULTI:
+            raise _malformed("multipart reply to a single-link request")
+        return payload
 
 
 def _kernel_error(payload):
@@ -262,14 +382,14 @@ def _kernel_error(payload):
     (code,) = struct.unpack_from("=i", payload)
     if code == -errno.ENODEV:
         return None
-    if code < 0:
+    if -MAX_ERRNO <= code < 0:
         raise LinkStateReadError(-code, f"kernel refused RTM_GETLINK: {os.strerror(-code)}")
     raise _malformed(f"NLMSG_ERROR {code} where a link was expected")
 
 
-def _attributes(data):
-    """Map attribute type to payload; the first of a repeated type wins, as in iproute2."""
-    found = {}
+def _attribute_items(data):
+    """List (type, payload) per attribute, in order, with the nested flag masked."""
+    items = []
     offset = 0
     while offset < len(data):
         if len(data) - offset < RTA_HDR.size:
@@ -277,9 +397,21 @@ def _attributes(data):
         length, kind = RTA_HDR.unpack_from(data, offset)
         if length < RTA_HDR.size or offset + length > len(data):
             raise _malformed(f"attribute length {length} at offset {offset}")
-        found.setdefault(kind & ~NLA_F_NESTED, data[offset + RTA_HDR.size : offset + length])
+        items.append((kind & ~NLA_F_NESTED, data[offset + RTA_HDR.size : offset + length]))
         offset += _align(length)
+    return items
+
+
+def _first_of_each(items):
+    """Map type to payload; the first of a repeated type wins, as in iproute2."""
+    found = {}
+    for kind, payload in items:
+        found.setdefault(kind, payload)
     return found
+
+
+def _attributes(data):
+    return _first_of_each(_attribute_items(data))
 
 
 def _u32(payload, what, size=4):
@@ -288,18 +420,41 @@ def _u32(payload, what, size=4):
     return struct.unpack_from("=I", payload)[0]
 
 
-def _link_state(channel, payload):
+@dataclass(frozen=True)
+class _LinkReply:
+    """The parsed parts of one RTM_NEWLINK that the mapping and domain read."""
+
+    ifi_type: int
+    ifi_flags: int
+    top: list
+    info: list
+    data: list
+
+
+def _parse_reply(channel, payload):
     if len(payload) < IFINFOMSG.size:
         raise _malformed("short ifinfomsg")
-    _family, _type, index, ifi_flags, _change = IFINFOMSG.unpack_from(payload)
-    attrs = _attributes(payload[IFINFOMSG.size :])
-    name = attrs.get(IFLA_IFNAME, b"").split(b"\0", 1)[0]
+    _family, ifi_type, index, ifi_flags, _change = IFINFOMSG.unpack_from(payload)
+    top = _attribute_items(payload[IFINFOMSG.size :])
+    name = _first_of_each(top).get(IFLA_IFNAME, b"").split(b"\0", 1)[0]
     if index <= 0 or name != os.fsencode(channel):
         raise LinkStateReadError(
             errno.EBADMSG, f"rtnetlink answered for {name!r} (index {index}), not {channel!r}"
         )
+    linkinfo = _first_of_each(top).get(IFLA_LINKINFO)
+    info = [] if linkinfo is None else _attribute_items(linkinfo)
+    kind = _first_of_each(info).get(IFLA_INFO_KIND, b"").split(b"\0", 1)[0]
+    info_data = _first_of_each(info).get(IFLA_INFO_DATA)
+    data = _attribute_items(info_data) if kind == b"can" and info_data is not None else []
+    return _LinkReply(ifi_type, ifi_flags, top, info, data)
+
+
+def _link_state(channel, payload):
+    """Return (InterfaceState, fallback reason or None) for one RTM_NEWLINK payload."""
+    reply = _parse_reply(channel, payload)
+    attrs = _first_of_each(reply.top)
     mtu = _u32(attrs[IFLA_MTU], "IFLA_MTU") if IFLA_MTU in attrs else None
-    can = _can_fields(attrs.get(IFLA_LINKINFO))
+    can = _can_fields(_first_of_each(reply.data))
     ctrlmode = can["ctrlmode"]
     fd_enabled = (
         True
@@ -311,10 +466,10 @@ def _link_state(channel, payload):
         if ctrlmode & CAN_CTRLMODE_ONE_SHOT
         else False if can["state"] is not None else None
     )
-    return InterfaceState(
+    state = InterfaceState(
         channel=channel,
         present=True,
-        up=bool(ifi_flags & IFF_UP),
+        up=bool(reply.ifi_flags & IFF_UP),
         bitrate=can["bitrate"],
         listen_only=bool(ctrlmode & CAN_CTRLMODE_LISTENONLY),
         controller_state=can["state"],
@@ -322,17 +477,11 @@ def _link_state(channel, payload):
         fd_enabled=fd_enabled,
         one_shot=one_shot,
     )
+    return state, _domain_problem(channel, reply)
 
 
-def _can_fields(linkinfo):
+def _can_fields(data):
     fields = {"ctrlmode": 0, "state": None, "bitrate": None, "restart_ms": None}
-    if linkinfo is None:
-        return fields
-    info = _attributes(linkinfo)
-    kind = info.get(IFLA_INFO_KIND, b"").split(b"\0", 1)[0]
-    if kind != b"can" or IFLA_INFO_DATA not in info:
-        return fields
-    data = _attributes(info[IFLA_INFO_DATA])
     if IFLA_CAN_CTRLMODE in data:
         # struct can_ctrlmode is {mask, flags}; ip prints the flags word.
         payload = data[IFLA_CAN_CTRLMODE]
@@ -352,8 +501,124 @@ def _can_fields(linkinfo):
     return fields
 
 
+# Top-level attributes whose presence alone sends the call to ``ip``, with the
+# iproute2 print (ip/ipaddress.c print_linkinfo, lib/utils.c
+# print_name_and_link) that would add text the mapping does not model.
+_REFUSED_TOP = {
+    IFLA_LINK: "link to another device",  # "<name>@<link>" and M-DOWN on line 1
+    IFLA_MASTER: "has a master device",  # "master <name>" on line 1
+    IFLA_LINK_NETNSID: "link in another namespace",  # "link-netns <name>"
+    IFLA_NEW_NETNSID: "namespace move",  # "new-netns <name>"
+    IFLA_NEW_IFINDEX: "index move",
+    IFLA_EVENT: "link event",  # "event <name>" on line 1
+    IFLA_PROTO_DOWN_REASON: "protodown reason",  # "protodown_reason <names from config>"
+    IFLA_PHYS_PORT_NAME: "port name",  # "portname <driver text>"
+    IFLA_VFINFO_LIST: "virtual functions",  # "vf ..." lines
+    IFLA_PROP_LIST: "alternative names",  # "altname <name>" lines
+    IFLA_ALT_IFNAME: "alternative names",
+}
+# Kernel and driver names ``ip`` prints verbatim; each must be a safe token.
+_TOKEN_TOP = {
+    IFLA_QDISC: "qdisc name",  # "qdisc <id>" on line 1
+    IFLA_PARENT_DEV_NAME: "parent device name",  # "parentdev <name>"
+    IFLA_PARENT_DEV_BUS_NAME: "parent bus name",  # "parentbus <name>"
+}
+# Driver strings inside the CAN data: can_print_opt prints " <name>:".
+_TOKEN_CAN = {
+    IFLA_CAN_BITTIMING_CONST: "bit-timing constant name",
+    IFLA_CAN_DATA_BITTIMING_CONST: "data bit-timing constant name",
+}
+# CAN attributes the mapping reads, with the exact size the kernel sends.
+_REQUIRED_CAN = {
+    IFLA_CAN_CTRLMODE: CAN_CTRLMODE_SIZE,
+    IFLA_CAN_STATE: 4,
+    IFLA_CAN_RESTART_MS: 4,
+}
+
+
+def _domain_problem(channel, reply):
+    """Return why ``ip`` must answer for this reply, or None when netlink may."""
+    for items in (reply.top, reply.info, reply.data):
+        kinds = [kind for kind, _payload in items]
+        if len(kinds) != len(set(kinds)):
+            return "repeated attribute"
+    top = _first_of_each(reply.top)
+    return (
+        _top_problem(channel, reply.ifi_type, top)
+        or _info_problem(_first_of_each(reply.info))
+        or _can_problem(_first_of_each(reply.data))
+    )
+
+
+def _top_problem(channel, ifi_type, top):
+    if ifi_type != ARPHRD_CAN:
+        return "not a CAN device type"
+    if top.get(IFLA_IFNAME) != os.fsencode(channel) + b"\0":
+        return "interface name attribute"
+    if len(top.get(IFLA_MTU, b"")) != 4:
+        return "MTU attribute"
+    for kind, label in _REFUSED_TOP.items():
+        if kind in top:
+            return label
+    if top.get(IFLA_IFALIAS, b"").strip(b"\0"):
+        return "interface alias set"  # "alias <text>"
+    for kind, label in _TOKEN_TOP.items():
+        if kind in top and not _safe_token(top[kind]):
+            return label
+    if top.get(IFLA_GROUP, bytes(4)) != bytes(4):
+        # A nonzero group prints a name from the host's iproute2 group file.
+        return "link group"
+    if top.get(IFLA_PROTO_DOWN, b"\0") != b"\0":
+        return "protodown"  # "protodown on"
+    xdp = _attributes(top[IFLA_XDP]) if IFLA_XDP in top else {}
+    if xdp.get(IFLA_XDP_ATTACHED, b"\0") != b"\0":
+        return "XDP program attached"  # "xdp" and "prog/xdp id ... name ..."
+    return None
+
+
+def _info_problem(info):
+    if info.get(IFLA_INFO_KIND) != b"can\0" or IFLA_INFO_DATA not in info:
+        return "not a configured can link"
+    if IFLA_INFO_SLAVE_KIND in info or IFLA_INFO_SLAVE_DATA in info:
+        return "enslaved link"  # "<kind>_slave ..."
+    return None
+
+
+def _can_problem(data):
+    for kind, size in _REQUIRED_CAN.items():
+        if len(data.get(kind, b"")) != size:
+            return "CAN attribute missing or malformed"
+    if IFLA_CAN_BITTIMING in data and len(data[IFLA_CAN_BITTIMING]) != CAN_BITTIMING_SIZE:
+        return "CAN attribute missing or malformed"
+    rates = data.get(IFLA_CAN_BITRATE_CONST)
+    if rates is not None and (not rates or len(rates) % 4):
+        return "CAN attribute missing or malformed"
+    for kind, label in _TOKEN_CAN.items():
+        # char name[16] leads the struct; ip prints it with %s, so it must end
+        # within those 16 bytes. Bytes after its NUL are never printed.
+        if kind in data:
+            text, nul, _rest = data[kind][:16].partition(b"\0")
+            if (
+                len(data[kind]) != CAN_BITTIMING_CONST_SIZE
+                or not nul
+                or _SAFE_TOKEN.fullmatch(text) is None
+            ):
+                return label
+    return None
+
+
+def _safe_token(payload):
+    """A NUL-terminated string (NUL padding allowed) whose text is a safe token."""
+    text, nul, rest = payload.partition(b"\0")
+    return bool(nul) and not rest.strip(b"\0") and _SAFE_TOKEN.fullmatch(text) is not None
+
+
 __all__ = (
     "DEFAULT_TIMEOUT_SECONDS",
     "LinkStateReadError",
+    "NETLINK_CHANNEL",
+    "NetlinkLinkRead",
+    "interface_state_netlink_or_ip",
     "netlink_interface_state",
+    "read_netlink_link",
 )

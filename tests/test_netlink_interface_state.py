@@ -69,6 +69,11 @@ class ParityWithIpParserTests(unittest.TestCase):
         "virtual can kind": replace(PASSIVE, name="vcan0", kind="vcan", mtu=72),
         "up without carrier": replace(PASSIVE, flags=UP_FLAGS & ~(IFF_RUNNING | IFF_LOWER_UP)),
         "carrier without admin up": replace(PASSIVE, flags=IFF_NOARP | IFF_LOWER_UP),
+        # Per-consumer cases: the spare must read down, and the borrowed
+        # display route beside an armed helper must read listen_only False.
+        "spare kept down": replace(PASSIVE, name="can4", flags=DOWN_FLAGS, state=4, bitrate=None, ctrlmode=0),
+        "spare down keeping listen-only": replace(PASSIVE, name="can4", flags=DOWN_FLAGS, state=4),
+        "borrowed route beside an armed helper": replace(PASSIVE, name="can2", bitrate=125000, ctrlmode=0),
     }
 
     def test_each_link_reads_the_same_as_ip_details(self):
@@ -224,13 +229,25 @@ class FailClosedTests(unittest.TestCase):
     def test_no_reply_raises_a_timeout_error_that_is_not_a_socket_timeout(self):
         self.assert_read_error(code=errno.ETIMEDOUT)
 
-    def test_receive_deadline_covers_repeated_stray_messages(self):
+    def test_receive_deadline_covers_repeated_non_kernel_datagrams(self):
         ticks = iter([0.0, 0.1, 0.2, 0.3, 0.4, 0.6])
-        stray = lambda seq, pid: newlink(PASSIVE, seq + 1, pid)
-        fake = FakeRouteSocket(*([stray] * 10))
+        foreign = (reply_for(PASSIVE), 0, (999, 0))
+        fake = FakeRouteSocket(*([foreign] * 10))
         with self.assertRaises(LinkStateReadError) as raised:
             netlink_interface_state("can0", socket_factory=lambda: fake, clock=lambda: next(ticks))
         self.assertEqual(raised.exception.errno, errno.ETIMEDOUT)
+
+    def test_receive_deadline_starts_after_the_send(self):
+        now = [0.0]
+
+        class SlowSend(FakeRouteSocket):
+            def sendto(self, data, address):
+                super().sendto(data, address)
+                now[0] += 10.0  # a send blocked far longer than the receive bound
+
+        fake = SlowSend(reply_for(PASSIVE))
+        state = netlink_interface_state("can0", socket_factory=lambda: fake, clock=lambda: now[0])
+        self.assertEqual(state, ip_state(PASSIVE))
 
     def test_socket_errors_are_read_errors(self):
         for step in ("bind", "sendto"):
@@ -252,31 +269,54 @@ class FailClosedTests(unittest.TestCase):
             return newlink(PASSIVE, seq, pid, nl.NLM_F_MULTI) + newlink(PASSIVE, seq, pid, nl.NLM_F_MULTI)
         self.assert_read_error(build, code=errno.EBADMSG)
 
-    def test_multipart_reply_without_done_times_out(self):
+    def test_multipart_link_raises(self):
+        # rtnl_getlink answers one link without NLM_F_MULTI; a dump-shaped
+        # reply is not the answer to this request.
         self.assert_read_error(
-            lambda seq, pid: newlink(PASSIVE, seq, pid, nl.NLM_F_MULTI), code=errno.ETIMEDOUT
+            lambda seq, pid: newlink(PASSIVE, seq, pid, nl.NLM_F_MULTI), code=errno.EBADMSG
         )
+        done = lambda seq, pid: nlmsg(nl.NLMSG_DONE, struct.pack("=i", 0), seq, pid, nl.NLM_F_MULTI)
+        self.assert_read_error(
+            lambda seq, pid: newlink(PASSIVE, seq, pid, nl.NLM_F_MULTI) + done(seq, pid), code=errno.EBADMSG
+        )
+
+    def test_a_second_message_in_the_datagram_raises(self):
+        for second in (
+            lambda seq, pid: newlink(PASSIVE, seq, pid),
+            lambda seq, pid: nlmsg_error(-errno.ENODEV, seq, pid),
+            lambda seq, pid: nlmsg(nl.NLMSG_DONE, struct.pack("=i", 0), seq, pid),
+        ):
+            with self.subTest(second=second):
+                self.assert_read_error(
+                    lambda seq, pid, second=second: newlink(PASSIVE, seq, pid) + second(seq, pid),
+                    code=errno.EBADMSG,
+                )
+
+    def test_kernel_codes_outside_the_errno_range_raise_a_read_error(self):
+        # The most negative 32-bit value would make os.strerror raise
+        # OverflowError, which the display loops do not catch.
+        for code in (-(2**31), -(nl.MAX_ERRNO + 1), 2**31 - 1):
+            with self.subTest(code=code):
+                self.assert_read_error(lambda seq, pid, code=code: nlmsg_error(code, seq, pid), code=errno.EBADMSG)
 
 
 class MessageMatchingTests(unittest.TestCase):
-    def test_stale_sequence_and_port_messages_are_skipped(self):
-        def build(seq, pid):
-            stale = newlink(replace(PASSIVE, flags=DOWN_FLAGS), seq - 1, pid)
-            other_port = nlmsg_error(-errno.ENODEV, seq, pid + 1)
-            return stale + other_port + newlink(PASSIVE, seq, pid)
-        state, _ = read(build)
-        self.assertIs(state.up, True)
+    def test_kernel_messages_for_another_request_raise(self):
+        # The socket is new and its port unique, so the kernel has nothing
+        # else to send it; anything else is not the reply to this request.
+        for build in (
+            lambda seq, pid: newlink(replace(PASSIVE, flags=DOWN_FLAGS), seq - 1, pid),
+            lambda seq, pid: nlmsg_error(-errno.ENODEV, seq, pid + 1),
+        ):
+            fake = FakeRouteSocket(build, reply_for(PASSIVE))
+            with self.subTest(build=build), self.assertRaises(LinkStateReadError) as raised:
+                netlink_interface_state("can0", socket_factory=lambda fake=fake: fake)
+            self.assertEqual(raised.exception.errno, errno.EBADMSG)
 
     def test_messages_from_a_non_kernel_sender_are_skipped(self):
         foreign = (lambda seq, pid: nlmsg_error(-errno.ENODEV, seq, pid), 0, (999, 0))
         state, _ = read(foreign, reply_for(PASSIVE))
         self.assertIs(state.present, True)
-
-    def test_multipart_reply_completes_at_done(self):
-        first = lambda seq, pid: newlink(PASSIVE, seq, pid, nl.NLM_F_MULTI)
-        done = lambda seq, pid: nlmsg(nl.NLMSG_DONE, struct.pack("=i", 0), seq, pid, nl.NLM_F_MULTI)
-        state, _ = read(first, done)
-        self.assertEqual(state, ip_state(PASSIVE))
 
     def test_unpadded_final_attribute_is_accepted(self):
         def build(seq, pid):
