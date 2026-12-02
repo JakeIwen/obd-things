@@ -247,7 +247,7 @@ On the branch, all passing in `python3 run_tests.py`:
   and a wake spy: no wake when `ip`'s C-CAN sample succeeds, one wake only when `ip` also finds
   C-CAN unavailable. Against a no-fallback reader, five of these seven tests fail. The rig runs
   the real scheduling turns (`can_handoff.passive_turn`) against a private lock directory, and a
-  test fails if any scenario opens or creates anything under the checkout's `tmp/`.
+  test fails if any scenario opens or creates anything under the checkout's `tmp/locks`.
 - Host print settings (`test_iproute2_link_print_config.py`): the Pi's captured can0 reply with
   `group <fleet>` rendered into the `ip` text returns `ip`'s parse (`up=False`, where netlink
   reads True); the Pi's group file (`0 default`) answers from netlink; the file changing between

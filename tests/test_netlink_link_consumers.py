@@ -34,8 +34,9 @@ from tests.netlink_link_fixtures import DOWN_FLAGS, STANDARD_PRINT_CONFIG, FakeK
 from tests.test_can_role_resolver import FakeLocks, FakeSysfs
 
 FIXED = datetime(2026, 12, 1, tzinfo=timezone.utc)
-# The checkout's own tmp/ (locks and service state), read before any rig redirects it.
-CHECKOUT_TMP = os.path.realpath(os.path.join(diagnostic_safety.REPO, "tmp"))
+# The checkout's real lock directory, read before any rig redirects it. (Not all
+# of tmp/: run_tests.py keeps its venv there, and lazy imports read it.)
+CHECKOUT_LOCK_DIR = os.path.realpath(diagnostic_safety.LOCK_DIR)
 _recorded_paths = None  # a list while PrivateStateTests records file access
 
 
@@ -309,7 +310,7 @@ class WakeIfAsleepDifferentialTests(unittest.TestCase):
 class PrivateStateTests(unittest.TestCase):
     """The rigs take real scheduling turns, but only in their own temporary directory."""
 
-    def test_no_scenario_touches_the_checkout_tmp(self):
+    def test_no_scenario_touches_the_checkout_lock_directory(self):
         global _recorded_paths
         _recorded_paths = []
         try:
@@ -326,7 +327,7 @@ class PrivateStateTests(unittest.TestCase):
         finally:
             recorded, _recorded_paths = _recorded_paths, None
         paths = [os.path.realpath(path) for path in recorded]
-        leaked = [p for p in paths if p == CHECKOUT_TMP or p.startswith(CHECKOUT_TMP + os.sep)]
+        leaked = [p for p in paths if p == CHECKOUT_LOCK_DIR or p.startswith(CHECKOUT_LOCK_DIR + os.sep)]
         self.assertEqual(leaked, [])
         turns = [p for p in paths if os.path.basename(p).startswith("active-diagnostics-can-handoff-")]
         self.assertTrue(turns, "the real passive turn should have run in the rig's lock directory")
