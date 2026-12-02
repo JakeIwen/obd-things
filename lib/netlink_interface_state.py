@@ -71,7 +71,10 @@ from lib import canbus
 from lib.canbus import CAN_FD_MTU, CLASSICAL_CAN_MTU, InterfaceState
 
 # Linux values from include/uapi/linux/{netlink,rtnetlink,if_link,if,
-# if_arp}.h and include/uapi/linux/can/netlink.h. The socket module lacks most
+# if_arp}.h and include/uapi/linux/can/netlink.h. In if_link.h's IFLA enum,
+# IFLA_TARGET_NETNSID is an alias of IFLA_IF_NETNSID (46) and takes no value
+# of its own, so IFLA_CARRIER_UP_COUNT is 47. tests/fixtures/
+# pi_can_link_replies.json (real kernel replies) checks these against a kernel. The socket module lacks most
 # of them, and macOS (where the tests run) has no AF_NETLINK at all.
 AF_NETLINK = 16
 AF_UNSPEC = 0
@@ -106,12 +109,12 @@ IFLA_PROTO_DOWN = 39
 IFLA_XDP = 43
 IFLA_EVENT = 44
 IFLA_NEW_NETNSID = 45
-IFLA_NEW_IFINDEX = 50
-IFLA_PROP_LIST = 53
-IFLA_ALT_IFNAME = 54
-IFLA_PROTO_DOWN_REASON = 56
-IFLA_PARENT_DEV_NAME = 57
-IFLA_PARENT_DEV_BUS_NAME = 58
+IFLA_NEW_IFINDEX = 49
+IFLA_PROP_LIST = 52
+IFLA_ALT_IFNAME = 53
+IFLA_PROTO_DOWN_REASON = 55
+IFLA_PARENT_DEV_NAME = 56
+IFLA_PARENT_DEV_BUS_NAME = 57
 IFLA_XDP_ATTACHED = 2
 IFLA_INFO_KIND = 1
 IFLA_INFO_DATA = 2
