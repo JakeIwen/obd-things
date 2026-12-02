@@ -2,267 +2,287 @@
 
 tier: T3 (live telemetry broker on the Pi, wired to the vehicle's CAN buses, listen-only)
 branch: `broker-netlink-links` (worktree `.claude/worktrees/broker-netlink-links`), not merged
-last reviewed commit: none; this plan is awaiting its plan review
+last reviewed commit: 458fce5 (plan review: hold); this revision awaits that reviewer's re-check.
+Nothing is wired into the broker; `projects/vehicle_data/broker.py` is unchanged until `ship`.
 
 ## Objective and state
 
-The telemetry broker starts `ip -details link show <channel>` about nine times per one-second
-collector cycle, plus once a second from each display receiver. Each launch is a fork and exec on
-the Pi, and that CPU makes video playback stutter. This change replaces those read-only launches,
-in the broker only, with one in-process `RTM_GETLINK` request per read.
+The telemetry broker starts `ip -details link show <channel>` many times per one-second
+collector cycle and about once a second from each display receiver. Each launch is a fork and exec
+on the Pi, and that CPU makes video playback stutter. This change replaces the reads that go
+through the broker's `PassiveInterfaceManager` with one in-process `RTM_GETLINK` request each,
+wherever that request provably gives the `ip` path's answer, and keeps the `ip` path everywhere
+else.
 
-Built and tested on this branch (nothing wired in):
+Built and tested on this branch:
 
-- `lib/netlink_interface_state.py`: `netlink_interface_state(channel)` returns the same
-  `canbus.InterfaceState` that `canbus.interface_state(channel)` derives from `ip`.
-- `tests/test_netlink_interface_state.py` with `tests/netlink_link_fixtures.py`: each test case
-  describes one kernel link once and renders it both as kernel netlink bytes and as `ip -details`
-  text, and requires both readers to return the same value. Error mapping, message matching and
-  the receive bound are covered through the public function and an injected socket.
+- `lib/netlink_interface_state.py`:
+  - `interface_state_netlink_or_ip(channel)`: the reader the broker would inject. It answers from
+    netlink only inside a runtime-checked domain; otherwise it calls `canbus.interface_state(channel)`
+    on the calling thread and returns or raises exactly what that does.
+  - `read_netlink_link(channel)` / `netlink_interface_state(channel)`: the pure netlink read with no
+    fallback, plus the fixed label naming why the wrapper would not use it. Only the comparison
+    tool and tests call these.
+- Tests: `tests/test_netlink_interface_state.py` (parity and protocol, with
+  `tests/netlink_link_fixtures.py`, which renders one link both as kernel bytes and as `ip -details`
+  text and also provides `FakeKernel`, answering both readers), `tests/test_netlink_link_fallback.py`
+  (every fall-through case and the in-domain answers), `tests/test_netlink_link_consumers.py`
+  (differential tests through the real manager, reconciler, availability latch and wake path),
+  `tests/test_link_state_compare.py`.
 - `tools/link_state_compare.py`: the read-only live comparison for the Pi.
 
 ## The rule the design is judged by
 
-The netlink reader must never report a healthier link than the `ip` path would for the same
-kernel state, and every failure must keep today's outcome class: not ready, no link change, no
-new exception type at any call site. "Healthier" means any field closer to the passive-ready
-policy (`up`, the role's bitrate, `fd_enabled is False`, `one_shot is False`, `listen_only`,
-`ERROR-ACTIVE`, `restart_ms == 0`, `present`).
+The netlink path returns an answer only when every step succeeds inside a runtime-checked domain;
+in every other case the same call returns or raises exactly what `canbus.interface_state(channel)`
+returns or raises. No failure outcome and no `present=False` originates from netlink.
 
-Why the values match by construction: both readers end in the same kernel function. `ip`
-resolves the name with an `RTM_GETLINK` by `IFLA_IFNAME` (iproute2 `lib/ll_map.c`
-`ll_link_get`), then fetches the link with an `RTM_GETLINK` by index (`ip/ipaddress.c`
-`ipaddr_link_get`). The new reader sends the first of those requests (same `IFLA_EXT_MASK`) and
-reads the reply directly. Both are answered by `rtnl_getlink` → `rtnl_fill_ifinfo` (Linux
-`net/core/rtnetlink.c`; `linkwatch_sync_dev` runs for both) and `can_fill_info`
-(`drivers/net/can/dev/netlink.c`). Differences can only come from how `ip` prints and how
-`canbus` parses, which the module mirrors field by field (its docstring lists the rules; sources
-below).
+So, for every consumer, the value is either equal to what the `ip` path would have returned for
+the same kernel state, or it is the `ip` path's own result. No consumer can see a new trigger for
+reconciliation, availability latching or a wake. The rule is outcome identity, not "never
+healthier": moving away from passive-ready is not conservative for every consumer (the spare must
+read down, and the borrowed C-CAN display route beside an armed helper must read
+`listen_only=False`), so the design does not rely on a direction at all.
+
+Why in-domain values are equal: both readers end in the same kernel function. `ip` resolves the
+name with an `RTM_GETLINK` by `IFLA_IFNAME` (iproute2 `lib/ll_map.c` `ll_link_get`), then fetches the
+link by index (`ip/ipaddress.c` `ipaddr_link_get`). The netlink read sends the first of those
+requests (same `IFLA_EXT_MASK`). Both are answered by `rtnl_getlink` → `rtnl_fill_ifinfo` (Linux
+`net/core/rtnetlink.c`) and `can_fill_info` (`drivers/net/can/dev/netlink.c`). Differences can
+only come from how `ip` prints and how `canbus` parses; the module mirrors the mapping field by
+field (its docstring), and the domain excludes every reply whose printed text the mapping does
+not model.
+
+## The runtime-checked domain
+
+All of these must hold for a netlink answer; any failure, any exception (expected or not) from
+the netlink path, or a kernel `ENODEV` sends the call to `ip`:
+
+- Channel: a `str` matching `can[0-9]{1,12}` in full. Such a name is never an `ip` keyword or
+  keyword prefix (`ip` matches keywords such as `help` by prefix), never `dev`, never an
+  `if<N>` index name, and fits `IFNAMSIZ`. Anything else (including `dev`, which
+  `lib/can_role_resolver.py` accepts as a primary name) goes to `ip` without a netlink request.
+- Reply shape: the kernel datagram holds exactly one message, an `RTM_NEWLINK` without
+  `NLM_F_MULTI`, with this request's sequence and port, a positive index and `IFLA_IFNAME` exactly
+  the requested name plus its NUL (`rtnl_getlink` emits exactly that). A second message, a
+  multipart reply, a message for another request, `MSG_TRUNC`, a malformed header or attribute,
+  an `NLMSG_ERROR` (any code; codes outside 1..4095 are malformed, never passed to
+  `os.strerror`), the 0.5 s receive bound or a socket error are faults. Datagrams from a
+  non-kernel sender are skipped, as iproute2's `rtnl_talk` does.
+- Device: `ifi_type` is `ARPHRD_CAN`; `IFLA_LINKINFO` has `IFLA_INFO_KIND` exactly `can` and
+  `IFLA_INFO_DATA`, and no slave kind or slave data; no attribute type repeats at the top level,
+  in the link info or in the CAN data.
+- Strict parsing of what the mapping reads: `IFLA_MTU` exactly 4 bytes; `IFLA_CAN_CTRLMODE` exactly 8,
+  `IFLA_CAN_STATE` and `IFLA_CAN_RESTART_MS` exactly 4 and present (`can_fill_info` always sends
+  them); `IFLA_CAN_BITTIMING` exactly 32 when present; `IFLA_CAN_BITRATE_CONST` a non-empty
+  multiple of 4 when present.
+- Free text `ip -details link show` would print (iproute2 6.1 and 6.15 `print_linkinfo`,
+  `print_name_and_link`, `print_proto_down`, `print_linktype`, `xdp_dump`, `can_print_opt`,
+  against the 6.12 `rtnl_fill_ifinfo`), each excluded or checked:
+  - Refused when present: `IFLA_LINK` (`name@link` and an `M-DOWN` flag on line 1), `IFLA_MASTER`
+    (`master <name>`), `IFLA_LINK_NETNSID` (`link-netns <name>`), `IFLA_NEW_NETNSID`,
+    `IFLA_NEW_IFINDEX`, `IFLA_EVENT`, `IFLA_PROTO_DOWN_REASON` (`protodown_reason <names from the
+    host's config>`), `IFLA_PHYS_PORT_NAME` (`portname <driver text>`), `IFLA_VFINFO_LIST`,
+    `IFLA_PROP_LIST` and `IFLA_ALT_IFNAME` (`altname <name>`).
+  - `IFLA_IFALIAS` absent or empty (`alias <text>`; the review's `can <ONE-SHOT>` case).
+  - `IFLA_QDISC`, `IFLA_PARENT_DEV_NAME`, `IFLA_PARENT_DEV_BUS_NAME`: NUL-terminated tokens of
+    `[A-Za-z0-9_.:-]` (no whitespace, no `<` or `>`).
+  - The `IFLA_CAN_BITTIMING_CONST` and `IFLA_CAN_DATA_BITTIMING_CONST` driver names (`<name>:`):
+    48-byte structs whose name ends within 16 bytes and is such a token.
+  - `IFLA_GROUP` absent or 0, `IFLA_PROTO_DOWN` absent or 0, `IFLA_XDP_ATTACHED` absent or 0.
+  - Checked and harmless (numbers, hex or fixed tables): operstate, link mode, qlen, promiscuity,
+    allmulti, min/max MTU, queue counts, GSO/GRO/TSO sizes, `link/can`, addresses, port and switch
+    ids, `IFLA_AF_SPEC` (`addrgenmode` table), the CAN block's ctrlmode names (unknown bits print as
+    hex), state names, berr-counter, restart-ms, bit timing, termination and TDC numbers.
+    `ip link show` without `-s` prints no statistics or xstats; `IFLA_DEVLINK_PORT` and
+    `IFLA_DPLL_PIN` are not printed.
+  - Not checkable at runtime: the name `ip` prints for group 0 comes from the host's iproute2
+    group file (`/etc/iproute2/group`, else `/usr/share/iproute2/group`), default `default`. The
+    Pi check below confirms it.
+
+The domain is a denylist of what those iproute2 and kernel versions print. A different iproute2
+or kernel needs these print paths rechecked (Pi step 1). An allowlist of attribute types would
+also reject attributes a future kernel adds; it is an option for the reviewer, at the cost of
+falling back on any unlisted attribute the Pi's kernel sends.
+
+## Per-call fall-through: reason and cost
+
+Each call falls through on its own. The reason is outcome identity at every consumer, not
+availability: with a fall-through, a netlink fault can change no consumer's result, so it can
+trigger nothing the `ip` path would not. A snapshot can mix netlink and `ip` answers across its
+four roles; each answer equals the `ip` path's for its moment, which is what four separate `ip`
+launches already give.
+
+Cost: a netlink fault adds at most the receive bound (0.5 s, starting after `sendto` returns, so a
+slow send never discards a queued reply) before today's `ip` launch. Socket open, bind and
+`sendto` are not bounded; `sendto` blocked on the rtnl lock waits exactly as `ip` would, and `ip`
+itself is unbounded today. Normally the reply is queued before the receive starts and nothing
+waits. One new socket per call, no caching. The fall-through is silent at the call site; the
+comparison tool reports it per sample (option, not proposed: a fallback counter in `/v1/status`).
 
 ## Call sites and how each changes
 
-All broker reads go through one injected attribute, `PassiveInterfaceManager.interface_state_reader`
-(`projects/vehicle_data/can_interfaces.py:108`, `:116`). The integration changes one line:
+All manager reads go through one injected attribute,
+`PassiveInterfaceManager.interface_state_reader` (`projects/vehicle_data/can_interfaces.py:108`,
+`:116`). The integration changes one line:
 
 - `projects/vehicle_data/broker.py:3555`: `PassiveInterfaceManager()` becomes
-  `PassiveInterfaceManager(interface_state_reader=netlink_interface_state)` (import from
-  `lib.netlink_interface_state`).
+  `PassiveInterfaceManager(interface_state_reader=interface_state_netlink_or_ip)`.
 
-That one object serves every broker read on the cadence:
+Replaced (through the manager):
 
-| Read | Path | Reads per call |
+| Read | Path | Reads |
 | --- | --- | --- |
-| Reconcile readiness check | `broker.py:3395` → `can_runtime.py:397` `reconcile_if_needed` → `can_interfaces.py:315` `status_snapshot` → `_role_status` `:210` | 4 (and `:425` again only when a role was reconciled) |
-| Voltage acquire | `broker.py:3412` → `can_runtime.py:505` `manager.observe` → `can_interfaces.py:369` | 1 |
-| Powertrain read, when due | `broker.py:3413` → `can_runtime.py:714` `manager.observe` | 1 |
-| Interface status refresh | `broker.py:2573` → `:2119` → `can_runtime.py:647-648` → `status_snapshot` | 4 |
-| C-CAN and B-CAN display route checks | `broker.py:3650` `DisplayReceivers(interface_manager, …)` → `display_route.py:34` | 1 per receiver per second |
+| Reconcile readiness check | `broker.py:3395` → `can_runtime.py:397` → `status_snapshot` → `_role_status` | 4 per cycle (plus 4 at `:425` only when roles were reconciled) |
+| Voltage acquire lease | `broker.py:3412` → `can_runtime.py:505` `manager.observe` | 1 per voltage acquisition (2 when wake mode falls to B-CAN) |
+| Powertrain lease, when due | `broker.py:3413` → `can_runtime.py:714` `manager.observe` | 1 |
+| Interface status refresh | `broker.py:2573` → `:2119` → `status_snapshot` | 4 per cycle |
+| C-CAN display route check | `display_receiver.py:168` → `display_route.py:34` | about 1 per second |
+| B-CAN companion route check | `compass_receiver.py:162-175` → `display_route.py:34` | about 1 per second, plus a forced check before each published update (`:110-115`) |
 
-Left on the `ip` path, deliberately:
+Left on the `ip` path:
 
-- `PassiveRoleReconciler` keeps its own default reader (`can_runtime.py:147`, `:155`, read at
-  `:216`). It reads only for a role that is not ready, under exclusive locks, right before it may
-  configure the link, and `configure_classical_listen_only` (`can_runtime.py:50`, verification
-  read `:96`) and `keep_interface_down` (`:102`, `:116`) verify their own `ip link set` with
-  `canbus.interface_state`. Moving these saves no steady-state CPU and touches the mutation path.
-- `canbus.interface_state` itself is unchanged, so every transmit-capable or restoring caller
-  (`active_drive.py`, `bcan_auxiliary.py`, `can_wake.py`, `can_runtime_route.py`,
-  `tpms_logger.py`, `restore_interface_state` at `lib/canbus.py:254-280`), the tools, and the
-  other processes that build their own manager (`drive_recorder.py:1548`, `restart_broker.py:163`,
-  `tools/dtc_scan.py:184`, `tools/three_bus_capture.py:792`, `:990`) keep the `ip` reader.
-- The mutating `ip link set` calls (`lib/canbus.py:146-165`, `can_runtime.py:68-110`) and the
-  recorders' `-statistics` readers (`drive_recorder.py:463`, `capture_pipeline.py:383`) are out
-  of scope.
-
-## Seam and injection
-
-The manager's `interface_state_reader=` keyword stays the seam; its signature and default do not
-change, and every existing test that injects a lambda (`tests/test_vehicle_data_can_runtime.py`,
-`tests/test_bcan_companion_passive.py`, the display tests) is untouched. The reader's own seam is
-`socket_factory=` (and `clock=` for the deadline), which the new tests use on macOS, where there
-is no `AF_NETLINK`. `tests/test_canbus.py` keeps patching `canbus.subprocess.run`, because
-`canbus.interface_state` keeps its `ip` implementation; no existing test moves.
+- Inside each voltage acquisition: `SystemVoltageBackend.interface_state` (`sources.py:47-48`,
+  read at `:134`) and `identify_bus` → `probe_ids` → `rx_errors` twice (`lib/canbus.py:170-196`):
+  three `ip -details` launches per identity probe. The powertrain probe's `identify_bus` likewise.
+- `PassiveRoleReconciler`'s own reader (`can_runtime.py:147`, read at `:216`) and the
+  verification reads in `configure_classical_listen_only` (`:96`) and `keep_interface_down`
+  (`:116`), all under exclusive locks right before a link change.
+- The B-CAN companion's armed-route checks (`compass_receiver.py:137-152`, `:181-188`) that do not
+  go through `check_display_route`, every transmit-capable or restoring caller of
+  `canbus.interface_state`, the tools, other processes that build their own manager
+  (`drive_recorder.py:1548`, `restart_broker.py:163`, `tools/dtc_scan.py:184`,
+  `tools/three_bus_capture.py:792`, `:990`), and the mutating `ip link set` calls.
 
 ## How each existing check is preserved
 
-Each check reads the returned `InterfaceState` and is unchanged; what changes is only where the
-value comes from.
+Each consumer reads the returned `InterfaceState` unchanged; only its source can differ.
 
-- Freshness: no caching. Every call is one new request on a new socket, answered from the
-  kernel's state at the moment `rtnl_getlink` runs (inside the `sendto`), which is no older than
-  the `ip` path's second request. Snapshot timestamps (`can_interfaces.py:329` `generated_at`)
-  and the topology generation (`:330`) are computed as today.
-- Identity: the reader requests by name and rejects a reply whose `IFLA_IFNAME` differs from the
-  requested name or whose index is not positive (it raises; it never returns another link's
-  state). The callers' own checks stay: `state.channel != channel` (`can_interfaces.py:228`,
-  `display_route.py:35`), the USB topology re-resolution inside the locks
-  (`can_interfaces.py:358-366`, `can_runtime.py:205-213`), and the display route's
-  serial/dev_id check (`display_route.py:30-33`). The `ip` path resolves name to index and then
-  reads by index, so a rename or re-enumeration between its two requests could return another
-  netdev's details; the single by-name request cannot.
-- Health fields: the readiness ladder `can_interfaces.py:237-313`, the reconciler's
-  `already_ready` test (`can_runtime.py:263-271`) and the display health test
-  (`display_route.py:35-40`) read the same nine fields, which the parity tests hold equal.
-- Error counters: `InterfaceState` carries none. The receive counter for the deaf-adapter watch
-  is `read_rx_packets` (`can_interfaces.py:59-65`, sysfs, unchanged), read at `:224-227` only
-  after a valid state. `rx_errors()` (`lib/canbus.py:170`, the `ip` berr-counter) is used only by
-  `probe_ids` inside `identify_bus`, not by the readiness path, and is unchanged.
-- Fail-closed: see the mapping below; every case lands in an existing not-ready branch.
+- Freshness: no caching. Each call is a new request answered from the kernel's state when
+  `rtnl_getlink` runs (inside the `sendto`), no older than the `ip` path's second request.
+- Identity: a netlink answer is only for a reply whose `IFLA_IFNAME` is exactly the requested
+  name and whose index is positive; a by-name lookup that resolved an altname returns another
+  primary name and falls through. The callers' checks (`can_interfaces.py:228`,
+  `display_route.py:30-35`, the topology re-resolution in the locks) are unchanged.
+- Health fields, error counters, fail-closed branches: every value is the `ip` path's value, so
+  the readiness ladder (`can_interfaces.py:237-313`), the reconciler's selection
+  (`can_runtime.py:163-183`), the availability latch (`can_availability.py:55-143`), wake admission
+  (`broker.py:2421-2452`) and the `wake_if_asleep` route (`can_runtime.py:635-645`) see what they
+  see today. The differential tests prove this for each consumer named in the review.
 
 ## Exception and timeout mapping
 
-| Case | `ip` path today | Netlink reader | Result at the broker call sites |
-| --- | --- | --- | --- |
-| Interface missing (kernel `ENODEV`) | `ip` exits 1 → `present=False` | `present=False`, all fields unproved | Same as today |
-| Name empty or 16+ bytes | `ip` exits 1 → `present=False` | `present=False`, no request sent | Same as today |
-| Other kernel error (`EPERM`, `ENOBUFS`, …) | `ip` exits nonzero → `present=False` (or, for a transient error, its `if_nametoindex` fallback may succeed) | `LinkStateReadError` (an `OSError`) with that errno | Not ready, see below |
-| Truncated datagram (`MSG_TRUNC`), malformed header or attribute, short `ifinfomsg`/`nlmsgerr`/CAN attribute, trailing bytes, unexpected message type, a second link in one reply, an ACK with no link | `ip` exits nonzero (`Truncated message`, `malformed message`) → `present=False`; for attribute faults `ip` parses leniently and prints part of the link | `LinkStateReadError` | Not ready |
-| Reply for another name or index ≤ 0 | not checked; `ip` prints that link | `LinkStateReadError` | Not ready |
-| Socket cannot open, bind, send or receive | `ip` exits nonzero (`Cannot open netlink socket`); a failure to start `ip` raises `OSError` | `LinkStateReadError` carrying the errno | Not ready |
-| No reply by the deadline | `ip` has no timeout and would hang the caller | `LinkStateReadError(ETIMEDOUT)` after 0.5 s; not a `TimeoutError` subclass | Not ready |
-| Non-`str` name / embedded NUL | `TypeError` (bytes are accepted) / `ValueError` from `subprocess` | `TypeError` (bytes refused) / `ValueError` | Channels are resolver `str`s |
-
-Every caller already handles `OSError` from `canbus.interface_state`, so `LinkStateReadError`
-reaches only existing branches:
-
-- `_role_status` (`can_interfaces.py:209-216`) catches every exception →
-  `reason="interface_state_unavailable"`, not ready, not safe; `observe` then raises
-  `PassiveInterfaceUnavailable` (`:369-375`). `present=False` gives `interface_disappeared`
-  (`:237-242`), also not ready. Only the reason text differs.
-- `check_display_route` (`display_route.py:34`) lets the error propagate to the receivers' loops,
-  which catch `(OSError, RuntimeError, ValueError, KeyError)` and wait
-  (`display_receiver.py:227-230`, `compass_receiver.py:225-228`), the same handling as the
-  `RuntimeError` a `present=False` state raises at `display_route.py:40`. `valid()` is called
-  outside the receive loop's `except socket.timeout` (`display_receiver.py:76-83`), and the
-  error class is deliberately not a `TimeoutError` so that it could not be swallowed there.
-- `reconcile_if_needed` never sees reader errors (`_role_status` contains them); its own
-  `(OSError, RuntimeError, ValueError)` catch (`can_runtime.py:396-402`) stays.
-- One advisory side effect, the same as today's `OSError` path: a role whose state read failed
-  has no `rx_packets`, so `ReceiveSilenceWatch` restarts that role's silence baseline
-  (`receive_watch.py:51-70`). The role is already not ready in that cycle.
-
-Timeout choice: 0.5 s. rtnetlink answers inside the request's `sendto`, so the reply is queued
-before the receive starts and the receive never waits in normal operation. The bound exists only
-so an unexpected socket state cannot stall the 1 s collector cycle or a display receiver's 1 s
-route check; 0.5 s is half of either and far above any scheduling delay for queued data. A
-`sendto` blocked on the kernel's rtnl lock (for example during a USB netdev unregister) is not
-bounded, exactly as the `ip` process was not.
-
-## When netlink is unavailable
-
-No per-call fallback to `ip`. The broker selects the netlink reader at construction; the unit only
-runs on the Pi (Linux, `AF_NETLINK` present). A per-call fallback would mask a reader bug as a
-mix of `ip` and netlink answers within one snapshot, double the work exactly when the kernel is
-struggling, and give two code paths to reason about for freshness and identity. A reader failure
-instead shows as `interface_state_unavailable` in `/v1/status`, which is visible and fail-closed.
-If the reader ever needs to be switched off, the rollback below restores the `ip` reader. (Option,
-not proposed: a broker CLI flag choosing the reader. It would need a unit change, which is its own
-T3 change.)
+| Case | `ip` path today | Wrapper |
+| --- | --- | --- |
+| In-domain reply | the parsed `ip` text | the equal netlink value; `ip` not launched |
+| Interface missing (kernel `ENODEV`) | exit 1 → `present=False` | calls `ip`: its `present=False` |
+| Name outside `can[0-9]{1,12}`, non-`str`, NUL | whatever `ip`/`subprocess` gives | calls `ip`, no netlink request |
+| Other kernel error, malformed, truncated, multipart, extra message, timeout, socket error, any unexpected exception | n/a | calls `ip`: its result or exception, unchanged |
+| Out-of-domain reply (alias, altname, group, and the rest above) | the parsed `ip` text | calls `ip` |
+| `ip` cannot start (`OSError`) | raises | the same exception propagates |
 
 ## Tests
 
-Already on the branch: `tests/test_netlink_interface_state.py` (parity cases for passive, FD,
-one-shot, down/unconfigured, bus-off, unknown state and control-mode bits, fixed-bitrate
-controllers with and without bit timing, missing CAN attributes, `can` kind without data, no
-MTU, non-CAN and `vcan` links, UP versus LOWER_UP; the error, matching, multipart, alignment,
-deadline and request-format cases; a Linux-only real-kernel class reading `lo` and a missing
-name, skipped elsewhere with its reason) and `tests/test_link_state_compare.py`.
+On the branch, all passing in `python3 run_tests.py`:
 
-To add with the integration:
+- Fall-through (`test_netlink_link_fallback.py`): each case returns the `ip` reader's object and
+  calls it exactly once on the calling thread: deadline, socket open/bind/send/receive errors,
+  unexpected exceptions, `NLMSG_ERROR` including `ENODEV` and the most-negative code, malformed and
+  truncated replies, a second message, multipart, non-empty alias, altnames, names outside the
+  pattern (including `dev`, `help`, `h`), every refused or checked attribute above, links the
+  mapping does not model; an `OSError` from `ip` propagates as the same object. In-domain links
+  (passive-ready, the spare down, the borrowed route with listen-only off, FD, bus-off, fixed
+  bitrates, empty alias, group 0, USB parent) answer from netlink without `ip`, equal to `ip`'s
+  parse; every parity case reads as `ip` through the wrapper.
+- Consumers (`test_netlink_link_consumers.py`), each run with the plain `ip` reader and with the
+  wrapper whose netlink reads fail, compared whole: (a) stable generation and (b) startup plus a
+  generation change, with C-CAN needing configure and the spare needing keep-down: identical
+  reconcile results and configure/keep-down/topology calls; a failing netlink with ready `ip`
+  state changes no link; (c) CAN-CH failing then recovering from a healthy parked state, with
+  `ip` reporting it absent or healthy: identical snapshots, availability latch, wake-admission
+  conflicts and admission; (d) `wake_if_asleep` with C-CAN failing, B-CAN silent, permissive gates
+  and a wake spy: no wake when `ip`'s C-CAN sample succeeds, one wake only when `ip` also finds
+  C-CAN unavailable. Against a no-fallback reader, five of these seven tests fail.
+- Reader (`test_netlink_interface_state.py`): parity cases including the spare and borrowed-route
+  cases, protocol strictness, the receive bound starting after the send, and a Linux-only class
+  reading `lo` and a missing name.
 
-- In `tests/test_vehicle_data.py` `test_main_uses_only_role_aware_runtime` (`:1361`), assert the
-  patched `PassiveInterfaceManager` was constructed with
-  `interface_state_reader=netlink_interface_state`.
-- A broker-level test that a `LinkStateReadError` from the injected reader yields
-  `interface_state_unavailable` for that role and no reconciler configure call, beside the
-  existing `test_vehicle_data_can_runtime.py` reader-injection tests.
-- A display-route test that a reader raising `LinkStateReadError` stops the passive route the
-  same way an unhealthy state does.
-
-The whole suite (`python3 run_tests.py`, on a Mac worker per AGENTS.md) runs before the review
-and again before the restart.
+To add with the integration: in `tests/test_vehicle_data.py`
+`test_main_uses_only_role_aware_runtime` (`:1361`), assert the manager is constructed with
+`interface_state_reader=interface_state_netlink_or_ip`.
 
 ## On-Pi verification before any restart
 
 All read-only; none opens a CAN socket or changes a link.
 
-1. Note the versions: `ip -V`, `uname -r`, `python3 --version`. The print rules were checked
-   identical in iproute2 6.1.0 and 6.15.0; another version needs its `ip/iplink_can.c`
-   `can_print_opt` and `ip/ipaddress.c` `print_link_flags`/`print_linkinfo` rechecked.
-2. Confirm no free text can fool the `ip` parser on these links:
-   `cat /sys/class/net/can*/ifalias` should print empty lines, and `ip -details link show`
-   should list no `altname` for can0-can3.
+1. Versions: `ip -V`, `uname -r`, `python3 --version`. The print rules were checked for iproute2
+   6.1.0 and 6.15.0 and kernel 6.12; another version needs `ip/ipaddress.c` `print_linkinfo`,
+   `lib/utils.c` `print_name_and_link`, `ip/iplink_can.c` `can_print_opt` and
+   `rtnl_fill_ifinfo` rechecked against the domain.
+2. Group names: `grep -hv '^#' /etc/iproute2/group /usr/share/iproute2/group 2>/dev/null` shows
+   only `0 default` (or nothing), and `ip -details link show can0` prints `group default`.
 3. From a checkout of this branch (a worktree, never the broker's live checkout):
-   `python3 -m unittest tests.test_netlink_interface_state tests.test_link_state_compare` (the
-   real-kernel class runs there), then
-   `python3 -m tools.link_state_compare can0 can1 can2 can3 --repeat 60 --interval 1`,
-   expecting `MATCH (240/240 samples agree)`. Run it in each state available without an owner
-   action: parked with all roles passive-ready and the spare down; and, if a drive is happening
-   anyway, once while a helper holds a role armed (listen-only off), which exercises the armed
-   fields. A transient `DIFFERENT` sample needs a rerun; a repeated one is a hold.
-4. Record the broker's CPU baseline for the after-comparison: utime+stime from
-   `/proc/$(systemctl show -p MainPID --value van-telemetry.service)/stat` over 60 s, and the
-   `ip` launch rate (for example `sudo execsnoop-bpfcc -n ip` for 30 s if installed).
+   `python3 -m unittest tests.test_netlink_interface_state tests.test_netlink_link_fallback
+   tests.test_link_state_compare` (the real-kernel class runs there), then
+   `python3 -m tools.link_state_compare can0 can1 can2 can3 --repeat 60 --interval 1`.
+   Expect `MATCH (240/240 samples agree)` and `broker reader: 240/240 from netlink`. Every
+   `ip (<label>)` sample must be explained before a restart (it costs CPU, not correctness).
+   Run it parked with the roles passive-ready and the spare down, and, if a drive is happening
+   anyway, once while a helper holds a role armed.
+4. Baseline for the after-comparison, under a recorded workload (vehicle state, which display
+   receivers are running, collector interval, voltage and powertrain acquisitions in the window):
+   - CPU: `cat /sys/fs/cgroup/system.slice/van-telemetry.service/cpu.stat` at the start and end
+     of a 60 s window; the `usage_usec` delta (and `user_usec`/`system_usec`) includes the `ip`
+     children, which main-PID utime and stime do not.
+   - `ip -details` launches by the broker's cgroup over the same window, for example
+     `sudo execsnoop-bpfcc -n ip` filtered to the service's PIDs, or `sudo bpftrace` on
+     `execve` with `cgroup` matching the unit, counted by argv.
 
 ## Restart and rollback (describe only; nobody runs these from this plan)
 
 Restart only through the guarded path, parked: `python3 -m projects.vehicle_data.restart_broker`
-from `/home/pi/dev/obd-things` after master is fast-forwarded there (the parked guard refuses
-while the van is running; `--while-running` needs the helper hold and is not proposed). After the
-restart: every role in `/v1/status` reports the same readiness and `actual` fields as the
-pre-restart snapshot, the journal shows no new errors, the broker's CPU over 60 s drops against
-the baseline, and `ip -details` launches from the broker's cgroup stop apart from reconciliation.
+from `/home/pi/dev/obd-things` after master is fast-forwarded there. Acceptance after the restart,
+under a workload comparable to the baseline:
+
+- Every role in `/v1/status` reports the same readiness and `actual` fields as before; the
+  journal shows no new errors.
+- `ip -details link show` launches drop by the replaced reads: about eight per collector cycle,
+  one per voltage acquisition's lease, one per powertrain lease, and the display route checks.
+  The launches that remain are the left-on-`ip` reads above: three per identity probe (voltage
+  acquisition and powertrain probe), the reconciler only when a role is not ready, and the
+  configure/keep-down verifications. The comparison is per workload, not "zero launches".
+- The cgroup `usage_usec` rate falls against the baseline.
+
 Rollback: revert the integration commit on master and restart the same guarded way; the reader
 module can stay, since nothing else calls it.
 
 ## What cannot be verified off the Pi
 
-- Any CAN attribute from a real driver. The local Linux VM (Debian bookworm, kernel
-  6.1.0-cloud, iproute2 6.1.0, Python 3.11.2) has no CAN modules; there the real-kernel tests
-  and the comparison matched for `lo`, `eth0` and a missing name, which verifies the socket
-  protocol, sequence/port matching and `ENODEV`, not the CAN mapping.
-- The Pi kernel's (6.12 rpt) driver for the USBCANFD adapters: whether it reports
-  `IFLA_CAN_BITRATE_CONST`, `IFLA_CAN_CTRLMODE_EXT`, TDC or termination attributes, and the reply
-  size (assumed about 1 KiB, bounded at 32 KiB by `MSG_TRUNC`).
-- The armed and bus-off states, a USB unplug during a read, and behaviour under the Pi's load.
-- The CPU saving on the Pi (the VM measured about 500 µs of CPU per `ip` read against about
-  18 µs per netlink read; the Pi's fork and exec cost more).
-
-## Divergences that remain, and their direction
-
-- Free text: the `ip` parser matches `listen_only` in any `<...>` group and takes the first
-  `can <...>` group and first `bitrate`, so an `ifalias` or altname containing such text can
-  change its answer (`print_linkinfo` prints the alias after the CAN block). The netlink reader
-  reads only the kernel attributes. In one crafted case (control-mode flags 0 and an alias
-  holding `can <ONE-SHOT>`) the `ip` path would be less healthy than the netlink one. Step 2 of
-  the Pi verification rules this out for the current links.
-- Name resolution: `ip` also accepts altnames and `if<N>` index names; the netlink reader looks
-  up the primary name only, so such names read as absent (less healthy).
-- Errors: kernel errors other than `ENODEV`, malformed replies and timeouts raise instead of
-  returning `present=False` (both not ready; reason text differs, table above).
+- Any CAN attribute from the real driver, the reply size (assumed about 1 KiB, bounded at 32 KiB
+  by `MSG_TRUNC`), whether the Pi's replies fall inside the domain, the armed and bus-off states,
+  a USB unplug during a read, and behaviour under the Pi's load. The local Linux VM (kernel
+  6.1, iproute2 6.1.0) matched for `lo`, `eth0` and a missing name, which verifies the socket
+  protocol and `ENODEV`, not the CAN mapping.
+- The CPU saving (the VM measured about 500 µs of CPU per `ip` read against about 18 µs per
+  netlink read; the Pi's fork and exec cost more).
 
 ## Options seen, not part of this change
 
-- Each collector cycle reads the same four links twice: once in the reconcile readiness check
-  (`broker.py:3395`) and once in the status refresh (`broker.py:2573` → `:2119`), with the voltage
-  acquire between them. Reusing the first snapshot would halve the reads; its freshness cost is
-  that the published status would be as old as the voltage acquire (up to `probe_seconds` plus
-  lock waits) and would miss a link change during that acquire.
-- `drive_recorder.py:1548` builds its own manager in `van-drive-recorder.service`; giving it the
-  netlink reader is the same one-line change under that service's own restart rules.
-- `rx_errors()` could read `IFLA_CAN_BERR_COUNTER` the same way; it is probe-only today.
+- Each cycle reads the same four links twice (reconcile check and status refresh). Reusing the
+  first snapshot halves those reads at the cost of a status as old as the voltage acquisition.
+- The voltage backend's `interface_state` and `rx_errors` could take the same wrapper; they sit
+  inside the identity probe, so that is its own change.
+- `drive_recorder.py:1548` builds its own manager; giving it the wrapper is the same one-line
+  change under that service's restart rules.
 
-## Sources read for the mapping
+## Sources read for the mapping and the domain
 
-- iproute2 v6.1.0 and v6.15.0 (git.kernel.org): `ip/iplink_can.c` (`can_print_opt`,
-  `print_ctrlmode`, `print_flag`, `can_state_names`, `can_print_ctrlmode_ext`: supported modes
-  are JSON-only), `ip/ipaddress.c` (`print_link_flags`, `print_linkinfo`, `print_linktype`,
-  `ipaddr_link_get`), `lib/ll_map.c` (`ll_name_to_index`, `ll_link_get`), `lib/libnetlink.c`
-  (`parse_rtattr_flags`: first repeat wins, `NLA_F_NESTED` masked; `__rtnl_talk_iov`: pid/seq
-  skip, truncated and malformed handling), and the bundled `include/uapi/linux/{netlink,
-  rtnetlink,if_link,if}.h` and `can/netlink.h`.
-- Linux v6.12: `drivers/net/can/dev/netlink.c` `can_fill_info` (bit timing only when the bitrate
-  is set; state, control mode and restart-ms always), `net/core/rtnetlink.c` `rtnl_getlink`,
-  `rtnl_dev_get`, `rtnl_valid_getlink_req`, the `IFLA_IFNAME` policy (`IFNAMSIZ-1`), and
-  `include/uapi/linux/can/netlink.h` (`struct can_ctrlmode {mask, flags}`, `struct
-  can_bittiming`, `enum can_state`, `CAN_CTRLMODE_*`, `IFLA_CAN_*`).
+- iproute2 v6.1.0 and v6.15.0 (git.kernel.org): `ip/ipaddress.c` (`print_linkinfo`,
+  `print_link_flags`, `print_linktype`, `print_proto_down`, `print_af_spec`, `print_queuelen`,
+  `ipaddr_link_get`), `lib/utils.c` (`print_name_and_link`), `lib/rt_names.c`
+  (`rtnl_group_n2a`, `protodown_reason_n2a`), `ip/iplink_xdp.c` (`xdp_dump`), `ip/iplink_can.c`
+  (`can_print_opt`, `print_ctrlmode`), `lib/ll_map.c`, `lib/libnetlink.c`, and the bundled uapi
+  headers (`if_link.h`, `rtnetlink.h`, `netlink.h`, `can/netlink.h`).
+- Linux v6.12: `net/core/rtnetlink.c` (`rtnl_fill_ifinfo`, `nla_put_iflink`, `nla_put_ifalias`,
+  `rtnl_fill_proto_down`, `rtnl_getlink`, `rtnl_dev_get`), `drivers/net/can/dev/netlink.c`
+  (`can_fill_info`), `include/uapi/linux/can/netlink.h`.
