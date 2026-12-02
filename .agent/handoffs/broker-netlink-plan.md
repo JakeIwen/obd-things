@@ -2,7 +2,7 @@
 
 tier: T3 (live telemetry broker on the Pi, wired to the vehicle's CAN buses, listen-only)
 branch: `broker-netlink-links` (worktree `.claude/worktrees/broker-netlink-links`), not merged
-last reviewed commit: 458fce5 (plan review: hold); this revision awaits that reviewer's re-check.
+last reviewed commit: bc3aa95 (re-check: hold, three findings); this revision awaits that reviewer.
 Nothing is wired into the broker; `projects/vehicle_data/broker.py` is unchanged until `ship`.
 
 ## Objective and state
@@ -23,12 +23,16 @@ Built and tested on this branch:
   - `read_netlink_link(channel)` / `netlink_interface_state(channel)`: the pure netlink read with no
     fallback, plus the fixed label naming why the wrapper would not use it. Only the comparison
     tool and tests call these.
+- `lib/iproute2_link_print_config.py`: the per-call check of the host settings that change the
+  text `ip` prints for an in-domain CAN link (group 0's name, a CAN link plugin); see the domain
+  section.
 - Tests: `tests/test_netlink_interface_state.py` (parity and protocol, with
   `tests/netlink_link_fixtures.py`, which renders one link both as kernel bytes and as `ip -details`
   text and also provides `FakeKernel`, answering both readers), `tests/test_netlink_link_fallback.py`
   (every fall-through case and the in-domain answers), `tests/test_netlink_link_consumers.py`
   (differential tests through the real manager, reconciler, availability latch and wake path),
-  `tests/test_link_state_compare.py`.
+  `tests/test_iproute2_link_print_config.py` (the host print settings), `tests/test_netlink_pi_replies.py`
+  (the Pi's captured kernel replies), `tests/test_link_state_compare.py`.
 - `tools/link_state_compare.py`: the read-only live comparison for the Pi.
 
 ## The rule the design is judged by
@@ -43,6 +47,19 @@ reconciliation, availability latching or a wake. The rule is outcome identity, n
 healthier": moving away from passive-ready is not conservative for every consumer (the spare must
 read down, and the borrowed C-CAN display route beside an armed helper must read
 `listen_only=False`), so the design does not rely on a direction at all.
+
+Two limits of that rule, stated plainly:
+
+- Parity is with a working reference reader. A call answered from netlink does not run `ip`, so
+  it cannot reproduce a failure to fork or launch `ip` on that call (an `OSError` from a full
+  process table, a missing binary, `ENOMEM`): where the `ip` path would have raised, such a call
+  returns the kernel's state. Every netlink fault still falls through to `ip` and so reproduces
+  whatever `ip` does then.
+- The qualification is for one kernel and iproute2 pair: the Pi's kernel 6.12 (6.12.62+rpt-rpi-v8
+  when last checked) with its iproute2 6.1.0; the print rules were also read against 6.15.0. A
+  version change on either side needs the print paths requalified (Pi step 1) before the reader
+  is trusted again. The domain is a denylist of what those versions print; an allowlist of
+  attribute types is not part of the design.
 
 Why in-domain values are equal: both readers end in the same kernel function. `ip` resolves the
 name with an `RTM_GETLINK` by `IFLA_IFNAME` (iproute2 `lib/ll_map.c` `ll_link_get`), then fetches the
@@ -89,21 +106,44 @@ the netlink path, or a kernel `ENODEV` sends the call to `ip`:
     `[A-Za-z0-9_.:-]` (no whitespace, no `<` or `>`).
   - The `IFLA_CAN_BITTIMING_CONST` and `IFLA_CAN_DATA_BITTIMING_CONST` driver names (`<name>:`):
     48-byte structs whose name ends within 16 bytes and is such a token.
-  - `IFLA_GROUP` absent or 0, `IFLA_PROTO_DOWN` absent or 0, `IFLA_XDP_ATTACHED` absent or 0.
+  - `IFLA_GROUP` absent or 0 (the name printed for 0: host print settings below),
+    `IFLA_PROTO_DOWN` absent or 0, `IFLA_XDP_ATTACHED` absent or 0.
   - Checked and harmless (numbers, hex or fixed tables): operstate, link mode, qlen, promiscuity,
     allmulti, min/max MTU, queue counts, GSO/GRO/TSO sizes, `link/can`, addresses, port and switch
     ids, `IFLA_AF_SPEC` (`addrgenmode` table), the CAN block's ctrlmode names (unknown bits print as
     hex), state names, berr-counter, restart-ms, bit timing, termination and TDC numbers.
     `ip link show` without `-s` prints no statistics or xstats; `IFLA_DEVLINK_PORT` and
     `IFLA_DPLL_PIN` are not printed.
-  - Not checkable at runtime: the name `ip` prints for group 0 comes from the host's iproute2
-    group file (`/etc/iproute2/group`, else `/usr/share/iproute2/group`), default `default`. The
-    Pi check below confirms it.
-
-The domain is a denylist of what those iproute2 and kernel versions print. A different iproute2
-or kernel needs these print paths rechecked (Pi step 1). An allowlist of attribute types would
-also reject attributes a future kernel adds; it is an option for the reviewer, at the cost of
-falling back on any unlisted attribute the Pi's kernel sends.
+- Host print settings, checked on every call by `lib/iproute2_link_print_config.py` (any
+  uncertainty sends the call to `ip`):
+  - Group 0's name. `print_linkinfo` prints `group <name>` on the header line from
+    `rtnl_group_n2a`, and the `canbus` parser reads the last `<...>` on that line as the link
+    flags, so a group named `<fleet>` reads `up=False` through `ip` and `up=True` through netlink.
+    The name comes from one file: iproute2 6.1.0 reads only `/etc/iproute2/group`; 6.15.0 reads
+    it and, only when its `fopen` fails with ENOENT, `/usr/share/iproute2/group`; neither reads a
+    `group.d` directory. The last `0` line wins (entries are pushed onto the head of a hash
+    bucket), else the built-in `default`; group 0 always has a name (only `ip -N` prints the
+    number). Each call `lstat`s the file(s) and keys them by (device, inode, mode, size,
+    mtime_ns, ctime_ns); a file is re-read when its key changes, through `O_NOFOLLOW` with
+    `fstat` before and after the read, and its classification (never a link answer) is cached
+    against that key unless it changed in the last two seconds. A netlink answer needs the
+    effective name to be a safe token (as above); where 6.1 and 6.15 would read different files
+    (the `/etc` file absent) the `/usr` file's name must be safe too. Any other line shape than
+    `<decimal or 0x-hex id> <name> [# comment]`, a NUL, a line `fgets` would split, a file over
+    64 KiB, anything but a regular file (a symlink included), or any `lstat`, open or read error
+    falls back.
+  - The CAN printer. `print_linktype` prints the CAN block through `get_link_kind("can")`
+    (`ip/iplink.c`), which first `dlopen`s `${IP_LIB_DIR:-LIBDIR/ip}/link_can.so`. A netlink
+    answer needs `IP_LIB_DIR` absent from the environment `ip` would inherit and no
+    `link_can.so` in `/usr/lib/ip` (upstream `LIBDIR`) or `/usr/lib/<multiarch>/ip` (Debian's).
+  - Looked at and not host-dependent for an in-domain link: interface flags, operstate, link
+    mode, `link/can`, addresses, the CAN block (fixed tables or numbers); colour (6.1 never
+    colours by default; 6.15's default is a build option, `NO_COLOR` only turns it off, and
+    `auto` needs a terminal, which `canbus`'s pipe is not, so only a build configured `always`
+    would colour, a version change Pi step 1 catches); numeric output (only the `-N` flag).
+    The other host-named text, `master <name>`, `name@link`, `link-netns <name>` (names under
+    `/run/netns`) and `protodown_reason` (`/etc/iproute2/protodown_reasons.d`), comes only with
+    attributes the domain refuses.
 
 ## Per-call fall-through: reason and cost
 
@@ -143,8 +183,10 @@ Replaced (through the manager):
 Left on the `ip` path:
 
 - Inside each voltage acquisition: `SystemVoltageBackend.interface_state` (`sources.py:47-48`,
-  read at `:134`) and `identify_bus` → `probe_ids` → `rx_errors` twice (`lib/canbus.py:170-196`):
-  three `ip -details` launches per identity probe. The powertrain probe's `identify_bus` likewise.
+  read at `:135`) and `identify_bus` → `probe_ids` → `rx_errors` twice (`lib/canbus.py:170-196`):
+  three `ip -details` launches (one state read, two counter reads). The powertrain read's
+  identity probe (`can_runtime.py:714-723`, `identify_bus` only) launches two, its counter
+  reads.
 - `PassiveRoleReconciler`'s own reader (`can_runtime.py:147`, read at `:216`) and the
   verification reads in `configure_classical_listen_only` (`:96`) and `keep_interface_down`
   (`:116`), all under exclusive locks right before a link change.
@@ -179,6 +221,7 @@ Each consumer reads the returned `InterfaceState` unchanged; only its source can
 | Name outside `can[0-9]{1,12}`, non-`str`, NUL | whatever `ip`/`subprocess` gives | calls `ip`, no netlink request |
 | Other kernel error, malformed, truncated, multipart, extra message, timeout, socket error, any unexpected exception | n/a | calls `ip`: its result or exception, unchanged |
 | Out-of-domain reply (alias, altname, group, and the rest above) | the parsed `ip` text | calls `ip` |
+| Host print settings uncertain (group file unreadable, malformed or changing, unsafe group-0 name, CAN plugin or `IP_LIB_DIR`) | the parsed `ip` text | calls `ip` |
 | `ip` cannot start (`OSError`) | raises | the same exception propagates |
 
 ## Tests
@@ -202,7 +245,17 @@ On the branch, all passing in `python3 run_tests.py`:
   `ip` reporting it absent or healthy: identical snapshots, availability latch, wake-admission
   conflicts and admission; (d) `wake_if_asleep` with C-CAN failing, B-CAN silent, permissive gates
   and a wake spy: no wake when `ip`'s C-CAN sample succeeds, one wake only when `ip` also finds
-  C-CAN unavailable. Against a no-fallback reader, five of these seven tests fail.
+  C-CAN unavailable. Against a no-fallback reader, five of these seven tests fail. The rig runs
+  the real scheduling turns (`can_handoff.passive_turn`) against a private lock directory, and a
+  test fails if any scenario opens or creates anything under the checkout's `tmp/`.
+- Host print settings (`test_iproute2_link_print_config.py`): the Pi's captured can0 reply with
+  `group <fleet>` rendered into the `ip` text returns `ip`'s parse (`up=False`, where netlink
+  reads True); the Pi's group file (`0 default`) answers from netlink; the file changing between
+  calls in one process (safe, unsafe by rename, safe by in-place rewrite) changes the answer each
+  time; malformed, oversize, unreadable, symlinked, directory and FIFO group files, the 6.1/6.15
+  file order, a CAN plugin in either directory and `IP_LIB_DIR` fall back; an unchanged settled
+  file is read once. Every netlink test injects its print settings, so none reads the host's
+  iproute2 files.
 - Reader (`test_netlink_interface_state.py`): parity cases including the spare and borrowed-route
   cases, protocol strictness, the receive bound starting after the send, and a Linux-only class
   reading `lo` and a missing name.
@@ -217,12 +270,23 @@ All read-only; none opens a CAN socket or changes a link.
 
 1. Versions: `ip -V`, `uname -r`, `python3 --version`. The print rules were checked for iproute2
    6.1.0 and 6.15.0 and kernel 6.12; another version needs `ip/ipaddress.c` `print_linkinfo`,
-   `lib/utils.c` `print_name_and_link`, `ip/iplink_can.c` `can_print_opt` and
-   `rtnl_fill_ifinfo` rechecked against the domain.
-2. Group names: `grep -hv '^#' /etc/iproute2/group /usr/share/iproute2/group 2>/dev/null` shows
-   only `0 default` (or nothing), and `ip -details link show can0` prints `group default`.
+   `lib/utils.c` `print_name_and_link`, `ip/iplink_can.c` `can_print_opt`, `lib/rt_names.c`
+   (the group file's paths and parse), `ip/iplink.c` `get_link_kind` and `rtnl_fill_ifinfo`
+   rechecked against the domain and `lib/iproute2_link_print_config.py`.
+2. Host print settings (what `lib/iproute2_link_print_config.py` checks):
+   - `stat -c '%F %s' /etc/iproute2/group` shows a regular file, and `grep -v '^#'` on it shows
+     `0 default` (blank lines aside); `ls -l /usr/share/iproute2/group` for the record (6.15 reads
+     it only without the `/etc` file). `ip -details link show can0` prints `group default`.
+   - `grep -aoE '/usr/lib[[:alnum:]/_.-]*' "$(command -v ip)" | sort -u` shows the plugin
+     directory compiled into `ip` (`LIBDIR/ip`); it must be one of the module's
+     `HOST_PATHS.plugin_dirs` (`python3 -c 'from lib.iproute2_link_print_config import HOST_PATHS;
+     print(HOST_PATHS)'` from the checkout), and holds no `link_can.so`.
+     `systemctl show -p Environment van-telemetry.service` shows no `IP_LIB_DIR`.
+   - `python3 -c 'from lib.iproute2_link_print_config import HOST_LINK_PRINT_CONFIG as c;
+     print(c.problem())'` prints `None`.
 3. From a checkout of this branch (a worktree, never the broker's live checkout):
    `python3 -m unittest tests.test_netlink_interface_state tests.test_netlink_link_fallback
+   tests.test_netlink_pi_replies tests.test_iproute2_link_print_config
    tests.test_link_state_compare` (the real-kernel class runs there), then
    `python3 -m tools.link_state_compare can0 can1 can2 can3 --repeat 60 --interval 1`.
    Acceptance needs both lines: `MATCH (240/240 samples agree)`, and `broker reader:` showing
@@ -254,12 +318,15 @@ Restart only through the guarded path, parked: `python3 -m projects.vehicle_data
 from `/home/pi/dev/obd-things` after master is fast-forwarded there. Acceptance after the restart,
 under a workload comparable to the baseline:
 
-- Every role in `/v1/status` reports the same readiness and `actual` fields as before; the
-  journal shows no new errors.
+- Every role in `/v1/status` reports the same configuration and readiness as before: `channel`,
+  `resolution`, `passive_ready`, `safe`, `reason`, and in `actual` the fields `present`, `up`,
+  `bitrate`, `fd_enabled`, `one_shot`, `listen_only`, `controller_state` and `restart_ms`.
+  Counters such as `actual.rx_packets` advance with traffic and are not compared. The journal
+  shows no new errors.
 - `ip -details link show` launches drop by the replaced reads: about eight per collector cycle,
   one per voltage acquisition's lease, one per powertrain lease, and the display route checks.
-  The launches that remain are the left-on-`ip` reads above: three per identity probe (voltage
-  acquisition and powertrain probe), the reconciler only when a role is not ready, and the
+  The launches that remain are the left-on-`ip` reads above: three per voltage acquisition, two
+  per powertrain identity probe, the reconciler only when a role is not ready, and the
   configure/keep-down verifications. The comparison is per workload, not "zero launches".
 - The cgroup `usage_usec` rate falls against the baseline.
 
@@ -290,9 +357,14 @@ module can stay, since nothing else calls it.
 - iproute2 v6.1.0 and v6.15.0 (git.kernel.org): `ip/ipaddress.c` (`print_linkinfo`,
   `print_link_flags`, `print_linktype`, `print_proto_down`, `print_af_spec`, `print_queuelen`,
   `ipaddr_link_get`), `lib/utils.c` (`print_name_and_link`), `lib/rt_names.c`
-  (`rtnl_group_n2a`, `protodown_reason_n2a`), `ip/iplink_xdp.c` (`xdp_dump`), `ip/iplink_can.c`
+  (`fread_id_name`, `rtnl_hash_initialize`, `rtnl_group_initialize`, `rtnl_group_n2a`,
+  `protodown_reason_n2a`), `ip/iplink.c` (`get_link_kind`), `ip/ip.c` (`get_ip_lib_dir`, option
+  parsing), `lib/color.c`, `Makefile` and `configure` (`CONFDIR`, `CONF_ETC_DIR`,
+  `CONF_USR_DIR`, `LIBDIR`, `CONF_COLOR`), `ip/iplink_xdp.c` (`xdp_dump`), `ip/iplink_can.c`
   (`can_print_opt`, `print_ctrlmode`), `lib/ll_map.c`, `lib/libnetlink.c`, and the bundled uapi
-  headers (`if_link.h`, `rtnetlink.h`, `netlink.h`, `can/netlink.h`).
+  headers (`if_link.h`, `rtnetlink.h`, `netlink.h`, `can/netlink.h`); Debian's packaging
+  (`debian/rules`, tags `debian/6.1.0-3` and `master`), which sets no iproute2 directories of its
+  own beyond `NETNS_RUN_DIR=/run/netns`.
 - Linux v6.12: `net/core/rtnetlink.c` (`rtnl_fill_ifinfo`, `nla_put_iflink`, `nla_put_ifalias`,
   `rtnl_fill_proto_down`, `rtnl_getlink`, `rtnl_dev_get`), `drivers/net/can/dev/netlink.c`
   (`can_fill_info`), `include/uapi/linux/can/netlink.h`.
