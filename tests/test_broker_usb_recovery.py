@@ -72,7 +72,8 @@ def test_startup_requires_both_flag_and_verified_helper(monkeypatch, tmp_path, c
     sys_class_net.mkdir()
     manager = can_interfaces.PassiveInterfaceManager(resolver=SysfsCanRoleResolver(sys_class_net))
     monitor = usb_can_monitor.UsbCanIncidentMonitor(sysfs_root=tmp_path, boot_id="synthetic-boot")
-    monkeypatch.setattr(can_interfaces, "PassiveInterfaceManager", lambda: manager)
+    # main passes the manager its link-state reader; this test is about recovery, not reads.
+    monkeypatch.setattr(can_interfaces, "PassiveInterfaceManager", lambda **_kwargs: manager)
     monkeypatch.setattr(usb_can_monitor, "UsbCanIncidentMonitor", lambda: monitor)
     journal = usb_recovery.BestEffortLog()
     make_journal = mock.Mock(return_value=journal)
