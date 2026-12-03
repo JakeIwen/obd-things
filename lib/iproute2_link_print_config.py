@@ -109,6 +109,18 @@ class _Uncertain(Exception):
         self.label = label
 
 
+@dataclass(frozen=True)
+class _GroupFileVerdict:
+    """What one group file gives group 0: a name, or the label of why it is uncertain.
+
+    This immutable value is what the cache keeps. An exception is never stored:
+    re-raising one instance would grow its traceback on every call.
+    """
+
+    name: bytes | None = None
+    uncertain: str | None = None
+
+
 class LinkPrintConfig:
     """Whether this host's ``ip`` prints a CAN link's text from kernel attributes alone.
 
@@ -164,15 +176,16 @@ class LinkPrintConfig:
         with self._lock:
             cached = self._cache.get(path)
         if cached is not None and cached[0] == key:
-            outcome = cached[1]
+            verdict = cached[1]
         else:
-            outcome = _parse_group_file(_read_exact(path, key))
+            verdict = _parse_group_file(_read_exact(path, key))
             if self.wall_clock_ns() - max(key[4], key[5]) >= RECENT_NS:
                 with self._lock:
-                    self._cache[path] = (key, outcome)
-        if isinstance(outcome, _Uncertain):
-            raise outcome
-        return outcome
+                    # One entry per configured path, replaced on change.
+                    self._cache[path] = (key, verdict)
+        if verdict.uncertain is not None:
+            raise _Uncertain(verdict.uncertain)  # fresh each call
+        return verdict.name
 
 
 def _identity(path):
@@ -219,27 +232,30 @@ def _read_exact(path, key):
 
 
 def _parse_group_file(data):
-    """Group 0's name under iproute2's parse, or an :class:`_Uncertain` outcome to cache."""
+    """Group 0's name under iproute2's parse, as a :class:`_GroupFileVerdict` to cache."""
     if b"\0" in data:
-        return _Uncertain(GROUP_FILE_UNCERTAIN)
+        return _UNCERTAIN_FILE
     name = _BUILTIN_GROUP_ZERO
     for line in data.split(b"\n"):
         if len(line) > _MAX_LINE_BYTES:
-            return _Uncertain(GROUP_FILE_UNCERTAIN)
+            return _UNCERTAIN_FILE
         text = line.lstrip(b" \t")
         if not text or text.startswith(b"#"):
             continue
         match = _GROUP_LINE.fullmatch(line)
         if match is None:
-            return _Uncertain(GROUP_FILE_UNCERTAIN)
+            return _UNCERTAIN_FILE
         hex_id, decimal_id, entry_name = match.groups()
         value = int(hex_id, 16) if hex_id is not None else int(decimal_id)
         if value > _INT_MAX:
             # sscanf would overflow or go negative; not modelled.
-            return _Uncertain(GROUP_FILE_UNCERTAIN)
+            return _UNCERTAIN_FILE
         if value == 0:
             name = entry_name
-    return name
+    return _GroupFileVerdict(name=name)
+
+
+_UNCERTAIN_FILE = _GroupFileVerdict(uncertain=GROUP_FILE_UNCERTAIN)
 
 
 HOST_LINK_PRINT_CONFIG = LinkPrintConfig()

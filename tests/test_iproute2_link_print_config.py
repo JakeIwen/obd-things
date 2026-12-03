@@ -4,6 +4,8 @@ Every case builds its own group files and plugin directories under a temporary
 directory; nothing here reads the host's real iproute2 files.
 """
 
+import dataclasses
+import gc
 import os
 import shutil
 import tempfile
@@ -13,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from lib import canbus
+from lib import iproute2_link_print_config as print_config
 from lib import netlink_interface_state as nl
 from lib.iproute2_link_print_config import (
     GROUP_FILE_UNCERTAIN,
@@ -23,7 +26,7 @@ from lib.iproute2_link_print_config import (
     Iproute2Paths,
     LinkPrintConfig,
 )
-from tests.netlink_link_fixtures import FixedPrintConfig
+from tests.netlink_link_fixtures import FakeRouteSocket, FixedPrintConfig
 from tests.test_netlink_pi_replies import LINKS, replayed
 
 # The Pi's /etc/iproute2/group (Debian's packaged file).
@@ -282,6 +285,70 @@ class CacheTests(Case):
         self.files.etc.write_text(PI_GROUP_FILE)
         bump_mtime(self.files.etc)
         self.assertEqual(self.opens_over(config, 2), ([None] * 2, 1))
+
+
+def live_exceptions():
+    """Exception instances from the two modules still reachable after collection."""
+    gc.collect()
+    kinds = (print_config._Uncertain, nl.LinkStateReadError)
+    return [obj for obj in gc.get_objects() if isinstance(obj, kinds)]
+
+
+class RetainedStateTests(Case):
+    """Repeated fallbacks keep no growing state: one parse, one immutable verdict, no exceptions."""
+
+    CALLS = 200
+
+    def repeat(self, config):
+        real_open = os.open
+        with mock.patch("lib.iproute2_link_print_config.os.open", side_effect=real_open) as opened:
+            labels = {config.problem() for _ in range(self.CALLS)}
+        return labels, opened.call_count
+
+    def assert_nothing_retained(self, config):
+        self.assertEqual(live_exceptions(), [])
+        for key, verdict in config._cache.values():
+            self.assertIsInstance(key, tuple)
+            self.assertIs(type(verdict), print_config._GroupFileVerdict)
+            with self.assertRaises(dataclasses.FrozenInstanceError):
+                verdict.uncertain = "changed"
+
+    def test_a_settled_malformed_file_is_parsed_once_and_retains_nothing(self):
+        self.files.etc.write_text("0 default extra\n")
+        config = self.files.config()
+        self.assertEqual(self.repeat(config), ({GROUP_FILE_UNCERTAIN}, 1))
+        self.assertEqual(len(config._cache), 1)
+        self.assert_nothing_retained(config)
+
+    def test_a_settled_unsafe_name_is_parsed_once_and_retains_nothing(self):
+        self.files.etc.write_text(FLEET_GROUP_FILE)
+        config = self.files.config()
+        self.assertEqual(self.repeat(config), ({GROUP_NAME_UNSAFE}, 1))
+        self.assert_nothing_retained(config)
+
+    def test_plugin_and_ip_lib_dir_fallbacks_retain_nothing(self):
+        self.files.etc.write_text(PI_GROUP_FILE)
+        (self.files.plugin_dirs[0] / "link_can.so").write_bytes(b"")
+        config = self.files.config()
+        self.assertEqual(self.repeat(config)[0], {LINK_PLUGIN})
+        self.assert_nothing_retained(config)
+        (self.files.plugin_dirs[0] / "link_can.so").unlink()
+        config = self.files.config(environ={"IP_LIB_DIR": "/opt/ip"})
+        self.assertEqual(self.repeat(config)[0], {LINK_PLUGIN})
+        self.assertEqual(config._cache, {})
+        self.assert_nothing_retained(config)
+
+    def test_repeated_wrapper_fallbacks_retain_no_exception(self):
+        self.files.etc.write_text("0 default extra\n")
+        config = self.files.config()
+        completed = mock.Mock(returncode=0, stdout=LINKS["can0"]["ip_details"])
+        with mock.patch.object(canbus.subprocess, "run", return_value=completed) as run:
+            for _ in range(self.CALLS):
+                nl.interface_state_netlink_or_ip("can0", socket_factory=lambda: replayed("can0"), print_config=config)
+                # A netlink fault (no reply) falls through the same way.
+                nl.interface_state_netlink_or_ip("can0", socket_factory=FakeRouteSocket, print_config=config)
+        self.assertEqual(run.call_count, 2 * self.CALLS)
+        self.assert_nothing_retained(config)
 
 
 if __name__ == "__main__":
