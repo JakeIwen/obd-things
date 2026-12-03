@@ -130,21 +130,35 @@ class PrintedNameTests(unittest.TestCase):
                 self.assertEqual(wrapper_read(datagram, text, "can0")[1], 1)
 
 
-def _pattern_words(function):
-    """The literal words of every regex ``function`` passes to the ``re`` module."""
+def _re_call_patterns(source):
+    """The first argument node of every ``re.*`` call in ``source``."""
+    return [
+        node.args[0]
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "re"
+        and node.args
+    ]
+
+
+def _pattern_words_of(source):
+    """The literal words of every regex ``source`` passes to the ``re`` module."""
     words = set()
-    for node in ast.walk(ast.parse(inspect.getsource(function))):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "re"
-            and node.args
-            and isinstance(node.args[0], ast.Constant)
-        ):
-            literal = re.sub(r"\[[^\]]*\]|\\.", " ", node.args[0].value)
-            words.update(re.findall(r"[A-Za-z][A-Za-z-]*[A-Za-z]", literal))
+    for pattern in _re_call_patterns(source):
+        if not (isinstance(pattern, ast.Constant) and isinstance(pattern.value, str)):
+            raise AssertionError(
+                "an re.* call's pattern is not a plain string literal, so its words cannot be "
+                "examined; review PARSER_KEYWORDS and the domain against it"
+            )
+        literal = re.sub(r"\[[^\]]*\]|\\.", " ", pattern.value)
+        words.update(re.findall(r"[A-Za-z][A-Za-z-]*[A-Za-z]", literal))
     return words
+
+
+def _pattern_words(function):
+    return _pattern_words_of(inspect.getsource(function))
 
 
 class TieToTheParserTests(unittest.TestCase):
@@ -152,6 +166,12 @@ class TieToTheParserTests(unittest.TestCase):
         # A new word in canbus.interface_state's regexes must be added to
         # PARSER_KEYWORDS (and the domain reviewed) before this passes.
         self.assertEqual(_pattern_words(canbus.interface_state), {w.decode() for w in PARSER_KEYWORDS})
+
+    def test_a_non_literal_parser_pattern_fails_the_tie(self):
+        snippet = "def f(out):\n    return re.search(NEW_PATTERN, out)\n"
+        with self.assertRaisesRegex(AssertionError, "review PARSER_KEYWORDS"):
+            _pattern_words_of(snippet)
+        self.assertEqual(_pattern_words_of("def f(out):\n    return re.search('mtu', out)\n"), {"mtu"})
 
     def test_allowlisted_names_are_inert_too(self):
         for name in sorted(nl.QDISC_NAMES | nl.PARENT_BUS_NAMES):
