@@ -160,12 +160,16 @@ class AbsentAndArgumentTests(unittest.TestCase):
         self.assertTrue(fake.closed)
 
     def test_names_the_kernel_cannot_hold_are_absent_without_a_request(self):
-        def no_socket():
-            raise AssertionError("no request expected")
+        opened = []
+
+        def counting_socket():
+            opened.append(True)
+            return FakeRouteSocket(reply_for(PASSIVE))
         for name in ("", "x" * 16):
             with self.subTest(name=name):
-                state = netlink_interface_state(name, socket_factory=no_socket)
+                state = netlink_interface_state(name, socket_factory=counting_socket)
                 self.assertIs(state.present, False)
+                self.assertEqual(opened, [])
 
     def test_argument_errors_match_subprocess(self):
         with self.assertRaises(ValueError):

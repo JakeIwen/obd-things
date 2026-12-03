@@ -154,15 +154,22 @@ class FallThroughTests(unittest.TestCase):
         self.assert_falls_through(reply_for(PASSIVE, flags=nl.NLM_F_MULTI), done)
 
     def test_names_outside_the_pattern_never_reach_netlink(self):
-        def no_socket():
-            raise AssertionError("no netlink request expected")
+        # The wrapper catches every exception from the netlink path, so an
+        # unwanted socket shows only in the factory's call count.
+        opened = []
+
+        def counting_socket():
+            opened.append(True)
+            return FakeRouteSocket(reply_for(PASSIVE))
         for name in ("dev", "help", "h", "up", "can", "can0x", "CAN0", "eth0", "vcan0", "if3",
                      "can0 ", " can0", "can-0", "can0\n", "can1234567890123", "", "can١"):
             with self.subTest(name=name):
-                self.assert_falls_through(channel=name, socket_factory=no_socket)
+                self.assert_falls_through(channel=name, socket_factory=counting_socket)
+                self.assertEqual(opened, [])
         for value in (b"can0", None, 0):
             with self.subTest(value=value):
-                self.assert_falls_through(channel=value, socket_factory=no_socket)
+                self.assert_falls_through(channel=value, socket_factory=counting_socket)
+                self.assertEqual(opened, [])
 
     def test_alias_and_alternative_names(self):
         self.assert_reply_falls_through(replace(PASSIVE, extra_top={nl.IFLA_IFALIAS: b"can <ONE-SHOT>\0"}))

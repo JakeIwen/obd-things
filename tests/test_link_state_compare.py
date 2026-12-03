@@ -70,14 +70,19 @@ class LinkStateCompareTests(unittest.TestCase):
         self.assertEqual(code, 2)
 
     def test_non_finite_or_negative_intervals_exit_2_before_any_read(self):
-        def never(_name):
-            raise AssertionError("no read expected")
+        # The tool reports reader exceptions as samples, so a read shows only
+        # in the readers' call counts.
+        reads = []
+
+        def counting(name):
+            reads.append(name)
+            return READY
         for interval in ("nan", "inf", "-inf", "-1", "-0.5"):
             with self.subTest(interval=interval):
                 code, text, sleeps = run(
-                    ["can0", "--repeat", "2", f"--interval={interval}"], ip_reader=never, netlink_reader=never
+                    ["can0", "--repeat", "2", f"--interval={interval}"], ip_reader=counting, netlink_reader=counting
                 )
-                self.assertEqual((code, text, sleeps), (2, "", []))
+                self.assertEqual((code, text, sleeps, reads), (2, "", [], []))
 
     def test_counts_where_the_broker_reader_would_answer(self):
         def mixed(name):
