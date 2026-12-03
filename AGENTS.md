@@ -324,13 +324,15 @@ code without changing behaviour. Old import paths remain as shims, so existing i
   `RTM_GETLINK` only inside a runtime-checked domain and otherwise returns or raises exactly what
   `canbus.interface_state` (`ip`) does; `read_netlink_link` is the pure read. The broker's
   `PassiveInterfaceManager` (built in `broker.py` `main`) reads through the wrapper; the broker's
-  reconciler, its voltage backend and every other process keep `ip`, as the plan lists. Only
+  reconciler, its voltage backend and every other process keep `ip`. Only
   `tools/link_state_compare.py` and tests call the pure read. `lib/iproute2_link_print_config.py` is the per-call check of the host settings that change
   `ip`'s text for a CAN link (group 0's name from the iproute2 group file, a `link_can.so`
   plugin or `IP_LIB_DIR`); the wrapper answers from netlink only when it reports none. Its
   `parser_inert_token` is the one check that a name `ip` prints verbatim (group 0's name, a parent
   device, a CAN driver name) cannot start one of the `canbus` parser's patterns. `python3 -m tools.link_state_compare` compares `ip` with the pure read read-only on live
-  interfaces; the integration plan is `.agent/handoffs/broker-netlink-plan.md`.
+  interfaces. Measured effect and rollback: "Netlink link-state reads" in the
+  [broker CPU investigation](projects/vehicle_data/docs/broker-cpu.md); the reviewed plan is in
+  git history (`git log -- .agent/handoffs/broker-netlink-plan.md`).
 - For future refactors, run the old-tree/new-tree output scripts in `tests/*_oracle.py`:
   - `tests/gate_oracle.py` records every `--execute`/`--confirm-*` path of 16 tools (882 runs,
     CAN/ADB/process boundaries replaced by a sentinel); compare two runs with `--compare OLD NEW`.

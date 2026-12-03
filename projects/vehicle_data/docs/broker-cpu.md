@@ -226,3 +226,17 @@ verification. Recheck the literal sudo policy in the owner shell. The raw
 one-off `cpu_deploy_check.py` performs these read-only observations; it never
 restarts a service or configures/opens CAN. Saved asleep checks and offline
 tests are not new driving validation.
+
+## Netlink link-state reads (December 2, 2026)
+
+The broker's `PassiveInterfaceManager` reads link state through
+`lib/netlink_interface_state.py` instead of launching `ip` about once a second
+(commit "Read the broker manager's link state over netlink", live on the Pi
+from master `39d1391`). On the Pi before the switch: 104 tests passed, the
+reader answered 240 of 240 samples from netlink and matched `ip` on all 240.
+Measured parked, two 60 s windows each side: broker cgroup 14.5% of a core
+before, 11.3% after; system-wide process launches 20.0/s before, 13.4/s after
+(a parked collector cycle takes about 1.8 s, so the drop is 6.7/s, not 8/s).
+Not yet compared: a run while a helper holds a role armed, which needs a
+drive. Rollback: revert that commit and restart with
+`python3 -m projects.vehicle_data.restart_broker`, parked.
