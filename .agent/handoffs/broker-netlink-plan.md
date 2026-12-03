@@ -2,7 +2,7 @@
 
 tier: T3 (live telemetry broker on the Pi, wired to the vehicle's CAN buses, listen-only)
 branch: `broker-netlink-links` (worktree `.claude/worktrees/broker-netlink-links`), not merged
-last reviewed commit: da0168e (plan review, Astra round 4, 2026-12-02: `Verdict: ship`).
+last reviewed commit: code review (Astra, 2026-12-02) round 1 `hold` at 5b9fdc8, re-check `Verdict: ship` at 70035b8; not merged; broker not restarted.
 The integration is built on this branch after da0168e (`broker.py` injects the wrapper into its
 `PassiveInterfaceManager`) and awaits its code review before merge. The broker has not been
 restarted with it; the on-Pi verification below comes first.
@@ -78,11 +78,14 @@ reply only fills the name cache. Then, because only a device was named, it calls
 byte for byte (Pi's version; the captured fixtures were taken with it). The kernel has no
 `AF_PACKET` handler for `RTM_GETLINK`, so `rtnetlink_rcv_msg` answers with the `AF_UNSPEC` one:
 `rtnl_getlink` → `rtnl_fill_ifinfo` (Linux 6.12 `net/core/rtnetlink.c`) and `can_fill_info`
-(`drivers/net/can/dev/netlink.c`). The mask changes nothing a CAN link's reply holds: 6.12's
-`rtnl_fill_ifinfo` sends `IFLA_STATS` and `IFLA_STATS64` whatever the mask
-(`RTEXT_FILTER_SKIP_STATS` only drops per-VF statistics inside `IFLA_VFINFO_LIST`), so the reply
-carries the statistics attributes under 6.15.0's mask too, and `RTEXT_FILTER_VF` is in both.
-`ip link show` without `-s` prints no statistics, and the domain neither reads nor refuses them,
+(`drivers/net/can/dev/netlink.c`). The mask does change the reply: with `RTEXT_FILTER_SKIP_STATS` set, 6.12's
+`inet6_fill_ifla6_attrs` (`net/ipv6/addrconf.c`) returns early whenever the device has an IPv6
+record, so `IFLA_AF_SPEC` omits the IPv6 statistics, the token, the address-generation mode and
+the optional RA MTU, and `rtnl_fill_ifinfo` leaves the per-VF statistics out of `IFLA_VFINFO_LIST`
+(`IFLA_STATS` and `IFLA_STATS64` are sent whatever the mask). Parity on the Pi's iproute2 6.1.0
+rests on the reader sending the same mask (1) as the request whose reply `ip` prints, not on
+the two masks producing identical replies; under 6.15.0's mask (9) the reply would differ by those
+attributes. `ip link show` without `-s` prints no statistics, and the domain neither reads nor refuses them,
 so the domain is unaffected; the Pi's replies are 980 to 1020 bytes against the 32 KiB receive
 bound. Differences can only come from how `ip` prints and how `canbus` parses; the module
 mirrors the mapping field by field (its docstring), and the domain excludes every reply whose
