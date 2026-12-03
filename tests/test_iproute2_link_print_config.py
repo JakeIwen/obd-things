@@ -299,6 +299,12 @@ class RetainedStateTests(Case):
 
     CALLS = 200
 
+    def setUp(self):
+        super().setUp()
+        # Instances alive before the test belong to other code; holding them keeps their ids unique.
+        self.preexisting = live_exceptions()
+        self.addCleanup(self.preexisting.clear)
+
     def repeat(self, config):
         real_open = os.open
         with mock.patch("lib.iproute2_link_print_config.os.open", side_effect=real_open) as opened:
@@ -306,7 +312,8 @@ class RetainedStateTests(Case):
         return labels, opened.call_count
 
     def assert_nothing_retained(self, config):
-        self.assertEqual(live_exceptions(), [])
+        before = {id(obj) for obj in self.preexisting}
+        self.assertEqual([obj for obj in live_exceptions() if id(obj) not in before], [])
         for key, verdict in config._cache.values():
             self.assertIsInstance(key, tuple)
             self.assertIs(type(verdict), print_config._GroupFileVerdict)
