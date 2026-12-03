@@ -84,8 +84,17 @@ the netlink path, or a kernel `ENODEV` sends the call to `ip`:
   `lib/can_role_resolver.py` accepts as a primary name) goes to `ip` without a netlink request.
 - Reply shape: the kernel datagram holds exactly one message, an `RTM_NEWLINK` without
   `NLM_F_MULTI`, with this request's sequence and port, a positive index and `IFLA_IFNAME` exactly
-  the requested name plus its NUL (`rtnl_getlink` emits exactly that). A second message, a
-  multipart reply, a message for another request, `MSG_TRUNC`, a malformed header or attribute,
+  the requested name plus its NUL (`rtnl_getlink` emits exactly that). Framing is checked at the
+  top level and inside every nest the 6.1 and 6.15 printers parse for an in-domain link:
+  `IFLA_LINKINFO` and the CAN `IFLA_INFO_DATA` (`print_linktype`), `IFLA_XDP` (`xdp_dump`),
+  `IFLA_AF_SPEC` and each family's children (`print_af_spec` walks the families and parses
+  `AF_INET6`'s; every family's are checked), and the CAN data's `IFLA_CAN_TDC` and
+  `IFLA_CAN_CTRLMODE_EXT` (`can_print_tdc_opt`, `can_print_tdc_const_opt`,
+  `can_print_ctrlmode_ext`); their children are leaves. `IFLA_PROP_LIST`, `IFLA_VFINFO_LIST`
+  and `IFLA_PROTO_DOWN_REASON` are refused on presence. The printers' `RTA_OK` loops stop quietly
+  at a malformed child; here it is a fault. A second message, a
+  multipart reply, a message for another request, `MSG_TRUNC`, a malformed header or attribute
+  (at any of those levels),
   an `NLMSG_ERROR` (any code; codes outside 1..4095 are malformed, never passed to
   `os.strerror`), the 0.5 s receive bound or a socket error are faults. Datagrams from a
   non-kernel sender are skipped, as iproute2's `rtnl_talk` does.
@@ -249,7 +258,7 @@ Each consumer reads the returned `InterfaceState` unchanged; only its source can
 | In-domain reply | the parsed `ip` text | the equal netlink value; `ip` not launched |
 | Interface missing (kernel `ENODEV`) | exit 1 → `present=False` | calls `ip`: its `present=False` |
 | Name outside `can[0-9]{1,12}`, non-`str`, NUL | whatever `ip`/`subprocess` gives | calls `ip`, no netlink request |
-| Other kernel error, malformed, truncated, multipart, extra message, timeout, socket error, any unexpected exception | n/a | calls `ip`: its result or exception, unchanged |
+| Other kernel error, malformed (top level or any nest the printer parses), truncated, multipart, extra message, timeout, socket error, any unexpected exception | n/a | calls `ip`: its result or exception, unchanged |
 | Out-of-domain reply (alias, altname, group, and the rest above) | the parsed `ip` text | calls `ip` |
 | Host print settings uncertain (group file unreadable, malformed or changing, unsafe group-0 name, CAN plugin or `IP_LIB_DIR`) | the parsed `ip` text | calls `ip` |
 | `ip` cannot start (`OSError`) | raises | the same exception propagates |
@@ -261,7 +270,10 @@ On the branch, all passing in `python3 run_tests.py`:
 - Fall-through (`test_netlink_link_fallback.py`): each case returns the `ip` reader's object and
   calls it exactly once on the calling thread: deadline, socket open/bind/send/receive errors,
   unexpected exceptions, `NLMSG_ERROR` including `ENODEV` and the most-negative code, malformed and
-  truncated replies, a second message, multipart, non-empty alias, altnames, names outside the
+  truncated replies, a malformed child (truncated header, length below 4, length past the
+  nest's end) in each nest the printer parses with the message and nest lengths intact (the
+  same replies well-formed answer from netlink), a second message, multipart, non-empty alias,
+  altnames, names outside the
   pattern (including `dev`, `help`, `h`), every refused or checked attribute above, links the
   mapping does not model; an `OSError` from `ip` propagates as the same object. In-domain links
   (passive-ready, the spare down, the borrowed route with listen-only off, FD, bus-off, fixed

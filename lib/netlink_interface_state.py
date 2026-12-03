@@ -110,6 +110,7 @@ IFLA_MASTER = 10
 IFLA_LINKINFO = 18
 IFLA_IFALIAS = 20
 IFLA_VFINFO_LIST = 22
+IFLA_AF_SPEC = 26
 IFLA_GROUP = 27
 IFLA_EXT_MASK = 29
 IFLA_LINK_NETNSID = 37
@@ -138,6 +139,8 @@ IFLA_CAN_CTRLMODE = 5
 IFLA_CAN_RESTART_MS = 6
 IFLA_CAN_DATA_BITTIMING_CONST = 10
 IFLA_CAN_BITRATE_CONST = 13
+IFLA_CAN_TDC = 16
+IFLA_CAN_CTRLMODE_EXT = 17
 CAN_CTRLMODE_LISTENONLY = 0x02
 CAN_CTRLMODE_ONE_SHOT = 0x08
 CAN_CTRLMODE_FD = 0x20
@@ -474,7 +477,39 @@ def _parse_reply(channel, payload):
     kind = _first_of_each(info).get(IFLA_INFO_KIND, b"").split(b"\0", 1)[0]
     info_data = _first_of_each(info).get(IFLA_INFO_DATA)
     data = _attribute_items(info_data) if kind == b"can" and info_data is not None else []
+    _walk_nests(top, _PRINTED_TOP_NESTS)
+    _walk_nests(data, _PRINTED_CAN_NESTS)
     return _LinkReply(ifi_type, ifi_flags, top, info, data)
+
+
+# The nests iproute2 6.1 and 6.15 parse when printing an in-domain link, each
+# walked for framing before the reply is admitted, so a malformed child is a
+# fault that goes to ``ip`` even where the printer's RTA_OK loop would stop at
+# it quietly. _parse_reply walks IFLA_LINKINFO and the CAN IFLA_INFO_DATA
+# itself; IFLA_PROP_LIST, IFLA_VFINFO_LIST and IFLA_PROTO_DOWN_REASON are
+# refused on presence. A spec maps an attribute type (or _EVERY, any type) to
+# the spec of its children; _LEAVES means the children are not nests.
+_EVERY = object()
+_LEAVES = {}
+_PRINTED_TOP_NESTS = {
+    IFLA_XDP: _LEAVES,  # xdp_dump: parse_rtattr_nested
+    # print_af_spec: parse_rtattr_one_nested(AF_INET6) walks the families,
+    # then parse_rtattr_nested reads AF_INET6's children. Every family's
+    # children are walked, not only AF_INET6's.
+    IFLA_AF_SPEC: {_EVERY: _LEAVES},
+}
+_PRINTED_CAN_NESTS = {
+    IFLA_CAN_TDC: _LEAVES,  # can_print_tdc_opt, can_print_tdc_const_opt
+    IFLA_CAN_CTRLMODE_EXT: _LEAVES,  # can_print_ctrlmode_ext
+}
+
+
+def _walk_nests(items, spec):
+    """Check the framing of every nest ``spec`` names, recursively; raise on a malformed child."""
+    for kind, payload in items:
+        children = spec.get(kind, spec.get(_EVERY))
+        if children is not None:
+            _walk_nests(_attribute_items(payload), children)
 
 
 def _link_state(channel, payload):

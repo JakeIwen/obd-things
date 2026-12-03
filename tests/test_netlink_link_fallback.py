@@ -255,6 +255,68 @@ class FallThroughTests(unittest.TestCase):
         self.assertEqual(state, canbus.InterfaceState("can9", False, False, None, False, None, None, None, None))
 
 
+AF_INET = 2
+AF_INET6 = 10
+# One malformed child inside a nest whose own length, and the message's, are intact.
+MALFORMED_CHILDREN = {
+    "truncated child header": b"\x08\x00",
+    "child length below 4": struct.pack("=HH", 2, 1) + bytes(4),
+    "child length past the nest's end": struct.pack("=HH", 8, 1),
+}
+
+
+def linkinfo_reply(info):
+    """A PASSIVE reply whose IFLA_LINKINFO payload is ``info``."""
+    def build(seq, pid):
+        payload = nl.IFINFOMSG.pack(0, nl.ARPHRD_CAN, 3, PASSIVE.flags, 0)
+        payload += nested((nl.IFLA_IFNAME, b"can0\0"), (nl.IFLA_MTU, u32(16)), (nl.IFLA_LINKINFO, info))
+        return nlmsg(nl.RTM_NEWLINK, payload, seq, pid)
+    return build
+
+
+def nest_cases(child):
+    """Each nest the printer parses, with ``child`` as its children (or one family's)."""
+    can_info = nested((nl.IFLA_INFO_KIND, b"can\0"), (nl.IFLA_INFO_DATA, can_data(PASSIVE)))
+    return {
+        "IFLA_AF_SPEC": reply_for(replace(PASSIVE, extra_top={nl.IFLA_AF_SPEC: child})),
+        "IFLA_AF_SPEC AF_INET": reply_for(replace(PASSIVE, extra_top={nl.IFLA_AF_SPEC: nested((AF_INET, child))})),
+        "IFLA_AF_SPEC AF_INET6": reply_for(replace(PASSIVE, extra_top={nl.IFLA_AF_SPEC: nested((AF_INET6, child))})),
+        "IFLA_XDP": reply_for(replace(PASSIVE, extra_top={nl.IFLA_XDP: child})),
+        "IFLA_LINKINFO": linkinfo_reply(can_info + child),
+        "IFLA_INFO_DATA": linkinfo_reply(
+            nested((nl.IFLA_INFO_KIND, b"can\0"), (nl.IFLA_INFO_DATA, can_data(PASSIVE) + child))
+        ),
+        "IFLA_CAN_TDC": reply_for(replace(PASSIVE, extra_data={nl.IFLA_CAN_TDC: child})),
+        "IFLA_CAN_CTRLMODE_EXT": reply_for(replace(PASSIVE, extra_data={nl.IFLA_CAN_CTRLMODE_EXT: child})),
+    }
+
+
+class NestFramingTests(unittest.TestCase):
+    """A malformed child in any nest the printer parses is a fault, answered by ``ip``."""
+
+    assert_falls_through = FallThroughTests.assert_falls_through
+
+    def test_well_formed_nests_answer_from_netlink(self):
+        # The control: these replies are in the domain until a child is malformed.
+        # An empty attribute of an unused type is a valid child at every level.
+        child = nested((30, b""))
+        for label, reply in nest_cases(child).items():
+            with self.subTest(label):
+                spy = IpSpy()
+                state = interface_state_netlink_or_ip(
+                    "can0", ip_reader=spy, socket_factory=lambda reply=reply: FakeRouteSocket(reply),
+                    print_config=STANDARD_PRINT_CONFIG,
+                )
+                self.assertEqual(spy.calls, [])
+                self.assertEqual(state, ip_state(PASSIVE))
+
+    def test_a_malformed_child_falls_through(self):
+        for shape, child in MALFORMED_CHILDREN.items():
+            for label, reply in nest_cases(child).items():
+                with self.subTest(nest=label, shape=shape):
+                    self.assert_falls_through(reply)
+
+
 class InDomainTests(unittest.TestCase):
     def answer(self, link):
         spy = IpSpy()
