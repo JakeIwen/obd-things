@@ -18,7 +18,7 @@ from unittest import mock
 from lib import canbus
 from lib import netlink_interface_state as nl
 from lib.iproute2_link_print_config import PARSER_KEYWORDS, SAFE_TOKEN, parser_inert_token
-from tests.netlink_link_fixtures import ADVERSARIAL_NAMES, STANDARD_PRINT_CONFIG, edit_reply, replay_datagram
+from tests.netlink_link_fixtures import ADVERSARIAL_NAMES, STANDARD_PRINT_CONFIG, _raw_attributes, edit_reply, replay_datagram
 from tests.test_netlink_pi_replies import LINKS
 
 
@@ -175,6 +175,24 @@ class TieToTheParserTests(unittest.TestCase):
         data = nl._attributes(nl._attributes(top[nl.IFLA_LINKINFO])[nl.IFLA_INFO_DATA])
         self.assertEqual(len(data[nl.IFLA_CAN_BITTIMING_CONST]), 48)
         self.assertEqual(struct.unpack_from("=I", data[nl.IFLA_CAN_BITTIMING_CONST], 16)[0], 1)
+
+
+class RawAttributeWalkTests(unittest.TestCase):
+    def test_corrupt_attribute_lengths_raise_instead_of_hanging(self):
+        header = nl.RTA_HDR
+        for name, data in (
+            ("zero length", header.pack(0, 1) + b"\0" * 8),
+            ("length below the header", header.pack(3, 1)),
+            ("length past the end", header.pack(64, 1) + b"\0" * 4),
+            ("stray trailing bytes", header.pack(4, 1) + b"\0\0"),
+        ):
+            with self.subTest(name):
+                with self.assertRaises(ValueError):
+                    _raw_attributes(data)
+
+    def test_well_formed_attributes_walk(self):
+        data = nl.RTA_HDR.pack(6, 1) + b"ab" + b"\0\0" + nl.RTA_HDR.pack(4, 2)
+        self.assertEqual(_raw_attributes(data), [(1, b"ab"), (2, b"")])
 
 
 if __name__ == "__main__":

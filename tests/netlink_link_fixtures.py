@@ -202,7 +202,11 @@ def _raw_attributes(data):
     items = []
     offset = 0
     while offset < len(data):
+        if len(data) - offset < nl.RTA_HDR.size:
+            raise ValueError(f"{len(data) - offset} stray attribute bytes")
         length, kind = nl.RTA_HDR.unpack_from(data, offset)
+        if length < nl.RTA_HDR.size or offset + length > len(data):
+            raise ValueError(f"attribute length {length} at offset {offset}")
         items.append((kind, data[offset + nl.RTA_HDR.size : offset + length]))
         offset += nl._align(length)
     return items
