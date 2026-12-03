@@ -3,6 +3,9 @@
 tier: T3 (live telemetry broker on the Pi, wired to the vehicle's CAN buses, listen-only)
 branch: `broker-netlink-links` (worktree `.claude/worktrees/broker-netlink-links`), not merged
 last reviewed commit: code review (Astra, 2026-12-02) round 1 `hold` at 5b9fdc8, re-check `Verdict: ship` at 70035b8; not merged; broker not restarted.
+rebase: onto `origin/master` `a011e70` (2026-12-02), from `0112ec2` on `d3dc210`; every branch commit
+kept its patch (`git range-diff` all `=`). Commit hashes cited in this note (review rounds,
+`da0168e`, `e60408f`) are the pre-rebase ones. The rebase awaits the reviewer's re-check.
 The integration is built on this branch after da0168e (`broker.py` injects the wrapper into its
 `PassiveInterfaceManager`) and awaits its code review before merge. The broker has not been
 restarted with it; the on-Pi verification below comes first.
@@ -148,7 +151,7 @@ the netlink path, or a kernel `ENODEV` sends the call to `ip`:
   or open or close a `<...>` group, but it can still start one of the parser's own patterns: a
   qdisc named `can` prints `qdisc can state UP`, and the parser's first `can [<...>] state NAME`
   match is then `UP`, not the CAN line's `ERROR-ACTIVE`. The parser's patterns
-  (`lib/canbus.py` `interface_state`) are: the last `<...>` on the header line (flags), the last
+  (`lib/canbus.py` `parse_interface_state`, which `interface_state` hands `ip`'s text to) are: the last `<...>` on the header line (flags), the last
   `mtu N` on the header line, the first `bitrate N`, `restart-ms N`, `can <...>` and
   `can [<...>] state NAME` anywhere, and `LISTEN-ONLY` in any `<...>` group. Every printed name
   sits between fixed words, never beside another name, and the fixed word before it is never a
@@ -223,31 +226,34 @@ All manager reads go through one injected attribute,
 `PassiveInterfaceManager.interface_state_reader` (`projects/vehicle_data/can_interfaces.py:108`,
 `:116`). The integration (built on this branch) changes one line:
 
-- `projects/vehicle_data/broker.py:3557` (in `main`): `PassiveInterfaceManager()` becomes
+- `projects/vehicle_data/broker.py:3722` (in `main`): `PassiveInterfaceManager()` becomes
   `PassiveInterfaceManager(interface_state_reader=interface_state_netlink_or_ip)`.
 
 Replaced (through the manager):
 
 | Read | Path | Reads |
 | --- | --- | --- |
-| Reconcile readiness check | `broker.py:3395` → `can_runtime.py:397` → `status_snapshot` → `_role_status` | 4 per cycle (plus 4 at `:425` only when roles were reconciled) |
-| Voltage acquire lease | `broker.py:3412` → `can_runtime.py:505` `manager.observe` | 1 per voltage acquisition (2 when wake mode falls to B-CAN) |
-| Powertrain lease, when due | `broker.py:3413` → `can_runtime.py:714` `manager.observe` | 1 |
-| Interface status refresh | `broker.py:2573` → `:2119` → `status_snapshot` | 4 per cycle |
-| C-CAN display route check | `display_receiver.py:168` → `display_route.py:34` | about 1 per second |
-| B-CAN companion route check | `compass_receiver.py:162-175` → `display_route.py:34` | about 1 per second, plus a forced check before each published update (`:110-115`) |
+| Reconcile readiness check | `broker.py:3550` → `can_runtime.py:397` → `status_snapshot` → `_role_status` | 4 per cycle (plus 4 at `:425` only when roles were reconciled) |
+| Voltage acquire lease | `broker.py:3569` → `can_runtime.py:505` `manager.observe` | 1 per voltage acquisition (2 when wake mode falls to B-CAN) |
+| Powertrain lease, when due | `broker.py:3570` → `can_runtime.py:714` `manager.observe` | 1 |
+| Interface status refresh | `broker.py:2661` → `:2206` → `status_snapshot` | 4 per cycle |
+| C-CAN display route check | `display_receiver.py:173` → `display_route.py:34` | about 1 per second |
+| B-CAN companion route check | `compass_receiver.py:179-192` → `display_route.py:34` | about 1 per second, plus a forced check before each published update (`:112-117`) and before each fuel-tank tap of a `0x356` reading (`:134-144`, at most one a second while the check passes) |
 
 Left on the `ip` path:
 
 - Inside each voltage acquisition: `SystemVoltageBackend.interface_state` (`sources.py:47-48`,
-  read at `:135`) and `identify_bus` → `probe_ids` → `rx_errors` twice (`lib/canbus.py:170-196`):
+  read at `:135`) and `identify_bus` → `probe_ids` → `rx_errors` twice (`lib/canbus.py:192-222`):
   three `ip -details` launches (one state read, two counter reads). The powertrain read's
   identity probe (`can_runtime.py:714-723`, `identify_bus` only) launches two, its counter
   reads.
 - `PassiveRoleReconciler`'s own reader (`can_runtime.py:147`, read at `:216`) and the
   verification reads in `configure_classical_listen_only` (`:96`) and `keep_interface_down`
   (`:116`), all under exclusive locks right before a link change.
-- The B-CAN companion's armed-route checks (`compass_receiver.py:137-152`, `:181-188`) that do not
+- USB drop recovery (`usb_recovery.py`, `--enable-usb-drop-recovery`): `main` hands it the same
+  manager, but it calls only `topology()` (`usb_recovery.py:304`); its link reads go through
+  `bound_link.read_bound_state` (`canbus.bounded_link_details` and `canbus.parse_interface_state`).
+- The B-CAN companion's armed-route checks (`compass_receiver.py:154-169`, `:198-205`) that do not
   go through `check_display_route`, every transmit-capable or restoring caller of
   `canbus.interface_state`, the tools, other processes that build their own manager
   (`drive_recorder.py:1548`, `restart_broker.py:163`, `tools/dtc_scan.py:184`,
@@ -266,7 +272,7 @@ Each consumer reads the returned `InterfaceState` unchanged; only its source can
 - Health fields, error counters, fail-closed branches: every value is the `ip` path's value, so
   the readiness ladder (`can_interfaces.py:237-313`), the reconciler's selection
   (`can_runtime.py:163-183`), the availability latch (`can_availability.py:55-143`), wake admission
-  (`broker.py:2421-2452`) and the `wake_if_asleep` route (`can_runtime.py:635-645`) see what they
+  (`broker.py:2509-2540`) and the `wake_if_asleep` route (`can_runtime.py:635-645`) see what they
   see today. The differential tests prove this for each consumer named in the review.
 
 ## Exception and timeout mapping
