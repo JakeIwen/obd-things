@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from lib import canbus, diagnostic_safety
+from lib.netlink_interface_state import interface_state_netlink_or_ip
 from projects.battery import bcan_voltage, ccan_voltage
 from projects.vehicle_data import broker as broker_module
 from projects.vehicle_data.api import (
@@ -1366,7 +1367,7 @@ class BrokerTests(unittest.TestCase):
             mock.patch(
                 "projects.vehicle_data.can_interfaces.PassiveInterfaceManager",
                 return_value=manager,
-            ),
+            ) as manager_factory,
             mock.patch(
                 "projects.vehicle_data.can_runtime.PassiveRoleReconciler"
             ) as reconciler,
@@ -1406,6 +1407,15 @@ class BrokerTests(unittest.TestCase):
             )
 
         self.assertEqual(result, 0)
+        # The broker's manager reads link state through the netlink wrapper, and
+        # only the manager: the reconciler keeps its own `ip` reader.
+        manager_factory.assert_called_once_with(
+            interface_state_reader=interface_state_netlink_or_ip
+        )
+        self.assertIs(
+            manager_factory.call_args.kwargs["interface_state_reader"],
+            interface_state_netlink_or_ip,
+        )
         reconciler.assert_called_once_with(manager)
         role_acquirer.assert_called_once()
         role_reader.assert_called_once()

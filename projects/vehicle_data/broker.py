@@ -3715,9 +3715,13 @@ def main(argv=None) -> int:
     from projects.vehicle_data.insights import TelemetryInsights
     from projects.vehicle_data.notifications import NtfyAdvisoryNotificationSink
     from projects.vehicle_data.usb_can_monitor import UsbCanIncidentMonitor
+    from lib.netlink_interface_state import interface_state_netlink_or_ip
 
     broker_holder: dict[str, TelemetryBroker] = {}
-    interface_manager = PassiveInterfaceManager()
+    # Only reads through the manager move off `ip`; the reconciler and voltage backend keep theirs.
+    interface_manager = PassiveInterfaceManager(
+        interface_state_reader=interface_state_netlink_or_ip
+    )
     interface_reconciler = PassiveRoleReconciler(interface_manager)
     acquirer = RoleAwareVoltageAcquirer(
         interface_manager,

@@ -322,8 +322,10 @@ code without changing behaviour. Old import paths remain as shims, so existing i
   `lib/cli_gates.py`, `lib/uds_session.py`, `lib/diagnostic_preflight.py`, `lib/timeutil.py`.
   `lib/netlink_interface_state.py`: `interface_state_netlink_or_ip` answers from one in-process
   `RTM_GETLINK` only inside a runtime-checked domain and otherwise returns or raises exactly what
-  `canbus.interface_state` (`ip`) does; `read_netlink_link` is the pure read. Nothing calls them
-  yet. `lib/iproute2_link_print_config.py` is the per-call check of the host settings that change
+  `canbus.interface_state` (`ip`) does; `read_netlink_link` is the pure read. The broker's
+  `PassiveInterfaceManager` (built in `broker.py` `main`) reads through the wrapper; the broker's
+  reconciler, its voltage backend and every other process keep `ip`, as the plan lists. Only
+  `tools/link_state_compare.py` and tests call the pure read. `lib/iproute2_link_print_config.py` is the per-call check of the host settings that change
   `ip`'s text for a CAN link (group 0's name from the iproute2 group file, a `link_can.so`
   plugin or `IP_LIB_DIR`); the wrapper answers from netlink only when it reports none. `python3 -m tools.link_state_compare` compares `ip` with the pure read read-only on live
   interfaces; the integration plan is `.agent/handoffs/broker-netlink-plan.md`.

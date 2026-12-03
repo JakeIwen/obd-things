@@ -2,8 +2,10 @@
 
 tier: T3 (live telemetry broker on the Pi, wired to the vehicle's CAN buses, listen-only)
 branch: `broker-netlink-links` (worktree `.claude/worktrees/broker-netlink-links`), not merged
-last reviewed commit: bc3aa95 (re-check: hold, three findings); this revision awaits that reviewer.
-Nothing is wired into the broker; `projects/vehicle_data/broker.py` is unchanged until `ship`.
+last reviewed commit: da0168e (plan review, Astra round 4, 2026-12-02: `Verdict: ship`).
+The integration is built on this branch after da0168e (`broker.py` injects the wrapper into its
+`PassiveInterfaceManager`) and awaits its code review before merge. The broker has not been
+restarted with it; the on-Pi verification below comes first.
 
 ## Objective and state
 
@@ -17,7 +19,7 @@ else.
 Built and tested on this branch:
 
 - `lib/netlink_interface_state.py`:
-  - `interface_state_netlink_or_ip(channel)`: the reader the broker would inject. It answers from
+  - `interface_state_netlink_or_ip(channel)`: the reader the broker injects. It answers from
     netlink only inside a runtime-checked domain; otherwise it calls `canbus.interface_state(channel)`
     on the calling thread and returns or raises exactly what that does.
   - `read_netlink_link(channel)` / `netlink_interface_state(channel)`: the pure netlink read with no
@@ -164,9 +166,9 @@ comparison tool reports it per sample (option, not proposed: a fallback counter 
 
 All manager reads go through one injected attribute,
 `PassiveInterfaceManager.interface_state_reader` (`projects/vehicle_data/can_interfaces.py:108`,
-`:116`). The integration changes one line:
+`:116`). The integration (built on this branch) changes one line:
 
-- `projects/vehicle_data/broker.py:3555`: `PassiveInterfaceManager()` becomes
+- `projects/vehicle_data/broker.py:3557` (in `main`): `PassiveInterfaceManager()` becomes
   `PassiveInterfaceManager(interface_state_reader=interface_state_netlink_or_ip)`.
 
 Replaced (through the manager):
@@ -254,15 +256,18 @@ On the branch, all passing in `python3 run_tests.py`:
   calls in one process (safe, unsafe by rename, safe by in-place rewrite) changes the answer each
   time; malformed, oversize, unreadable, symlinked, directory and FIFO group files, the 6.1/6.15
   file order, a CAN plugin in either directory and `IP_LIB_DIR` fall back; an unchanged settled
-  file is read once. Every netlink test injects its print settings, so none reads the host's
+  file is read once; 200 repeated fallbacks of each kind leave at most one frozen verdict per path in the
+  cache and no exception instance from either module beyond those alive before the test. Every
+  netlink test injects its print settings, so none reads the host's
   iproute2 files.
 - Reader (`test_netlink_interface_state.py`): parity cases including the spare and borrowed-route
   cases, protocol strictness, the receive bound starting after the send, and a Linux-only class
   reading `lo` and a missing name.
 
-To add with the integration: in `tests/test_vehicle_data.py`
-`test_main_uses_only_role_aware_runtime` (`:1361`), assert the manager is constructed with
-`interface_state_reader=interface_state_netlink_or_ip`.
+- Integration (`tests/test_vehicle_data.py` `test_main_uses_only_role_aware_runtime`): `main`
+  constructs the manager exactly once, with `interface_state_reader` being the
+  `interface_state_netlink_or_ip` function object itself, and hands the reconciler only the
+  manager, so the reconciler keeps its own `ip` reader.
 
 ## On-Pi verification before any restart
 
