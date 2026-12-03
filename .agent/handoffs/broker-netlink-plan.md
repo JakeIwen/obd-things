@@ -2,13 +2,13 @@
 
 tier: T3 (live telemetry broker on the Pi, wired to the vehicle's CAN buses, listen-only)
 branch: `broker-netlink-links` (worktree `.claude/worktrees/broker-netlink-links`), not merged
-last reviewed commit: code review (Astra, 2026-12-02) round 1 `hold` at 5b9fdc8, re-check `Verdict: ship` at 70035b8; not merged; broker not restarted.
+last reviewed commit: code review `Verdict: ship` at 3c0eed2 after the rebase onto `a011e70` (Astra, 2026-12-02).
 rebase: onto `origin/master` `a011e70` (2026-12-02), from `0112ec2` on `d3dc210`; every branch commit
 kept its patch (`git range-diff` all `=`). Commit hashes cited in this note (review rounds,
-`da0168e`, `e60408f`) are the pre-rebase ones. The rebase awaits the reviewer's re-check.
+`da0168e`, `e60408f`) are the pre-rebase ones.
 The integration is built on this branch after da0168e (`broker.py` injects the wrapper into its
-`PassiveInterfaceManager`) and awaits its code review before merge. The broker has not been
-restarted with it; the on-Pi verification below comes first.
+`PassiveInterfaceManager`). The broker has not been restarted with it; the on-Pi verification
+below comes first.
 
 ## Objective and state
 
@@ -239,6 +239,7 @@ Replaced (through the manager):
 | Interface status refresh | `broker.py:2661` → `:2206` → `status_snapshot` | 4 per cycle |
 | C-CAN display route check | `display_receiver.py:173` → `display_route.py:34` | about 1 per second |
 | B-CAN companion route check | `compass_receiver.py:179-192` → `display_route.py:34` | about 1 per second, plus a forced check before each published update (`:112-117`) and before each fuel-tank tap of a `0x356` reading (`:134-144`, at most one a second while the check passes) |
+| Display passive lease admission | `display_receiver.py:180`, `compass_receiver.py:215` → `display_route.py:15` `passive_display_route` → `can_interfaces.py:341` `manager.observe` → `_role_status` | 1 per successful admission: each receiver takes it when it enters or re-enters passive mode, including when USB drop recovery resumes the receivers (`usb_recovery.py:346`). It changes the expected read count, not any decision |
 
 Left on the `ip` path:
 
@@ -253,6 +254,10 @@ Left on the `ip` path:
 - USB drop recovery (`usb_recovery.py`, `--enable-usb-drop-recovery`): `main` hands it the same
   manager, but it calls only `topology()` (`usb_recovery.py:304`); its link reads go through
   `bound_link.read_bound_state` (`canbus.bounded_link_details` and `canbus.parse_interface_state`).
+  Its identity-probe child (`usb_recovery_probe.py`, `ProbeKind.IDENTITY`) also calls
+  `canbus.identify_bus`, which normally takes two RX-error counter readings through
+  `bounded_link_details` (`probe_ids` → `rx_errors`), two `ip` launches per attempt. These count
+  when an `ip` launch measurement overlaps a recovery attempt.
 - The B-CAN companion's armed-route checks (`compass_receiver.py:154-169`, `:198-205`) that do not
   go through `check_display_route`, every transmit-capable or restoring caller of
   `canbus.interface_state`, the tools, other processes that build their own manager
