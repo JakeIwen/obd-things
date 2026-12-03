@@ -163,9 +163,11 @@ def _pattern_words(function):
 
 class TieToTheParserTests(unittest.TestCase):
     def test_parser_keywords_are_the_words_of_the_parser_patterns(self):
-        # A new word in canbus.interface_state's regexes must be added to
-        # PARSER_KEYWORDS (and the domain reviewed) before this passes.
-        self.assertEqual(_pattern_words(canbus.interface_state), {w.decode() for w in PARSER_KEYWORDS})
+        # A new word in the regexes of canbus.parse_interface_state (the parser
+        # interface_state hands ip's text to) or of interface_state itself must be
+        # added to PARSER_KEYWORDS (and the domain reviewed) before this passes.
+        words = _pattern_words(canbus.parse_interface_state) | _pattern_words(canbus.interface_state)
+        self.assertEqual(words, {w.decode() for w in PARSER_KEYWORDS})
 
     def test_a_non_literal_parser_pattern_fails_the_tie(self):
         snippet = "def f(out):\n    return re.search(NEW_PATTERN, out)\n"

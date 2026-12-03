@@ -3,7 +3,7 @@
 The text follows iproute2's print order and formats (``ip/ipaddress.c``
 ``print_linkinfo``/``print_link_flags``/``print_linktype`` and ``ip/iplink_can.c``
 ``can_print_opt``/``print_ctrlmode``, identical in 6.1 and 6.15) closely enough
-for ``lib.canbus.interface_state``'s regexes, so a test can feed the same link
+for the regexes of ``lib.canbus.parse_interface_state`` (``interface_state``'s parser), so a test can feed the same link
 to both readers and require the same ``InterfaceState``.
 """
 

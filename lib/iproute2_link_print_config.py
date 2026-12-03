@@ -63,9 +63,9 @@ from dataclasses import dataclass
 # and no ``<``/``>``, so none can split the text into other words or open or
 # close a ``<...>`` group.
 SAFE_TOKEN = re.compile(rb"[A-Za-z0-9_.:-]+")
-# The literal words of the patterns ``lib.canbus.interface_state`` applies to
-# ``ip``'s text, all case-sensitive: ``mtu N`` (header line), ``bitrate N``,
-# ``restart-ms N``, ``can <...>`` and ``can [<...>] state NAME``. The other
+# The literal words of the patterns ``lib.canbus.interface_state`` applies
+# (through ``parse_interface_state``) to ``ip``'s text, all case-sensitive:
+# ``mtu N`` (header line), ``bitrate N``, ``restart-ms N``, ``can <...>`` and ``can [<...>] state NAME``. The other
 # words the parser compares (``UP``, ``LISTEN-ONLY``, ``ONE-SHOT``, ``FD``)
 # count only inside a ``<...>`` group, which no SAFE_TOKEN can open or close.
 # tests/test_netlink_link_tokens.py derives this set from the parser's source,
