@@ -11,8 +11,8 @@
   adds the entries of one group file. The ``canbus`` parser takes the last
   ``<...>`` on that line as the link flags, so a group named ``<fleet>`` makes
   ``ip`` read ``up=False`` where netlink reads True. The name follows the
-  ``mode`` token and is followed by ``qlen N`` or the line's end, so a
-  :data:`SAFE_TOKEN` there cannot form any token the parser reads.
+  ``mode`` token and is followed by ``qlen N`` or the line's end; a netlink
+  answer needs it to pass :func:`parser_inert_token`.
 - A link-kind plugin. ``print_linktype`` prints the CAN options through
   ``get_link_kind("can")`` (``ip/iplink.c``), which ``dlopen``s
   ``${IP_LIB_DIR:-LIBDIR/ip}/link_can.so`` before the built-in
@@ -60,9 +60,18 @@ import time
 from dataclasses import dataclass
 
 # Driver-, kernel- and host-supplied names that ``ip`` prints: no whitespace
-# and no ``<``/``>``, so none can form a token or group the ``canbus`` parser
-# reads.
+# and no ``<``/``>``, so none can split the text into other words or open or
+# close a ``<...>`` group.
 SAFE_TOKEN = re.compile(rb"[A-Za-z0-9_.:-]+")
+# The literal words of the patterns ``lib.canbus.interface_state`` applies to
+# ``ip``'s text, all case-sensitive: ``mtu N`` (header line), ``bitrate N``,
+# ``restart-ms N``, ``can <...>`` and ``can [<...>] state NAME``. The other
+# words the parser compares (``UP``, ``LISTEN-ONLY``, ``ONE-SHOT``, ``FD``)
+# count only inside a ``<...>`` group, which no SAFE_TOKEN can open or close.
+# tests/test_netlink_link_tokens.py derives this set from the parser's source,
+# so a new pattern word fails the suite until it is added here.
+PARSER_KEYWORDS = (b"can", b"state", b"bitrate", b"restart-ms", b"mtu")
+_PARSER_KEYWORD = re.compile(rb"\b(?:" + rb"|".join(re.escape(word) for word in PARSER_KEYWORDS) + rb")")
 MAX_GROUP_FILE_BYTES = 64 * 1024
 RECENT_NS = 2_000_000_000
 # fgets reads at most 511 bytes; a longer line would be split into records.
@@ -77,6 +86,27 @@ _BUILTIN_GROUP_ZERO = b"default"
 GROUP_FILE_UNCERTAIN = "iproute2 group file not verifiable"
 GROUP_NAME_UNSAFE = "group 0 name not a safe token"
 LINK_PLUGIN = "iproute2 can link plugin or IP_LIB_DIR"
+
+
+def parser_inert_token(text):
+    """Whether ``ip`` can print ``text`` as a free-text name without changing what ``canbus`` reads.
+
+    ``text`` is the bytes ``ip`` prints with ``%s``. Every such name in an
+    in-domain link (qdisc, group 0's name, parent device, a CAN bit-timing
+    constant's driver name) is printed between fixed words, never next to
+    another name, and the fixed word just before it (``qdisc``, ``group``,
+    ``parentdev``, ``parentbus``, or the indent of a CAN line whose previous
+    line ends in a number or ``]``) never ends in a pattern's keyword. So a name can change a match only by holding
+    whitespace or ``<``/``>`` (refused by :data:`SAFE_TOKEN`) or by starting
+    a pattern itself, the way a qdisc named ``can`` followed by ``state UP``
+    pre-empts ``can <LISTEN-ONLY> state ERROR-ACTIVE``. Every pattern starts
+    at a word boundary with one of :data:`PARSER_KEYWORDS` (the header-line
+    ``^N:`` anchor always matches the header line first, which always carries
+    the flags and ``mtu``), so a name holding none of them at a word boundary
+    cannot. This refuses more than needed (``canary``, ``x.mtu``), which only
+    sends the call to ``ip``.
+    """
+    return SAFE_TOKEN.fullmatch(text) is not None and _PARSER_KEYWORD.search(text) is None
 
 
 @dataclass(frozen=True)
@@ -165,7 +195,7 @@ class LinkPrintConfig:
         if name is None:
             # 6.1 prints "default"; 6.15 reads the /usr file instead.
             name = self._group_zero_name(self.paths.group_usr) or _BUILTIN_GROUP_ZERO
-        if SAFE_TOKEN.fullmatch(name) is None:
+        if not parser_inert_token(name):
             raise _Uncertain(GROUP_NAME_UNSAFE)
 
     def _group_zero_name(self, path):
@@ -269,5 +299,7 @@ __all__ = (
     "LINK_PLUGIN",
     "LinkPrintConfig",
     "MAX_GROUP_FILE_BYTES",
+    "PARSER_KEYWORDS",
     "SAFE_TOKEN",
+    "parser_inert_token",
 )

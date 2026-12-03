@@ -327,7 +327,9 @@ code without changing behaviour. Old import paths remain as shims, so existing i
   reconciler, its voltage backend and every other process keep `ip`, as the plan lists. Only
   `tools/link_state_compare.py` and tests call the pure read. `lib/iproute2_link_print_config.py` is the per-call check of the host settings that change
   `ip`'s text for a CAN link (group 0's name from the iproute2 group file, a `link_can.so`
-  plugin or `IP_LIB_DIR`); the wrapper answers from netlink only when it reports none. `python3 -m tools.link_state_compare` compares `ip` with the pure read read-only on live
+  plugin or `IP_LIB_DIR`); the wrapper answers from netlink only when it reports none. Its
+  `parser_inert_token` is the one check that a name `ip` prints verbatim (group 0's name, a parent
+  device, a CAN driver name) cannot start one of the `canbus` parser's patterns. `python3 -m tools.link_state_compare` compares `ip` with the pure read read-only on live
   interfaces; the integration plan is `.agent/handoffs/broker-netlink-plan.md`.
 - For future refactors, run the old-tree/new-tree output scripts in `tests/*_oracle.py`:
   - `tests/gate_oracle.py` records every `--execute`/`--confirm-*` path of 16 tools (882 runs,

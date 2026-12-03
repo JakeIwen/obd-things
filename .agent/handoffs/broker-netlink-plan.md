@@ -34,7 +34,8 @@ Built and tested on this branch:
   (every fall-through case and the in-domain answers), `tests/test_netlink_link_consumers.py`
   (differential tests through the real manager, reconciler, availability latch and wake path),
   `tests/test_iproute2_link_print_config.py` (the host print settings), `tests/test_netlink_pi_replies.py`
-  (the Pi's captured kernel replies), `tests/test_link_state_compare.py`.
+  (the Pi's captured kernel replies), `tests/test_netlink_link_tokens.py` (printed names against the
+  parser), `tests/test_link_state_compare.py`.
 - `tools/link_state_compare.py`: the read-only live comparison for the Pi.
 
 ## The rule the design is judged by
@@ -104,10 +105,10 @@ the netlink path, or a kernel `ENODEV` sends the call to `ip`:
     host's config>`), `IFLA_PHYS_PORT_NAME` (`portname <driver text>`), `IFLA_VFINFO_LIST`,
     `IFLA_PROP_LIST` and `IFLA_ALT_IFNAME` (`altname <name>`).
   - `IFLA_IFALIAS` absent or empty (`alias <text>`; the review's `can <ONE-SHOT>` case).
-  - `IFLA_QDISC`, `IFLA_PARENT_DEV_NAME`, `IFLA_PARENT_DEV_BUS_NAME`: NUL-terminated tokens of
-    `[A-Za-z0-9_.:-]` (no whitespace, no `<` or `>`).
-  - The `IFLA_CAN_BITTIMING_CONST` and `IFLA_CAN_DATA_BITTIMING_CONST` driver names (`<name>:`):
-    48-byte structs whose name ends within 16 bytes and is such a token.
+  - Names printed verbatim (`IFLA_QDISC`, `IFLA_PARENT_DEV_BUS_NAME`, `IFLA_PARENT_DEV_NAME`, the
+    driver names in `IFLA_CAN_BITTIMING_CONST` and `IFLA_CAN_DATA_BITTIMING_CONST`, and group 0's
+    name from the host): NUL-terminated (the timing structs exactly 48 bytes with the name ending
+    within 16), and admitted only by the check in the table below.
   - `IFLA_GROUP` absent or 0 (the name printed for 0: host print settings below),
     `IFLA_PROTO_DOWN` absent or 0, `IFLA_XDP_ATTACHED` absent or 0.
   - Checked and harmless (numbers, hex or fixed tables): operstate, link mode, qlen, promiscuity,
@@ -116,6 +117,33 @@ the netlink path, or a kernel `ENODEV` sends the call to `ip`:
     hex), state names, berr-counter, restart-ms, bit timing, termination and TDC numbers.
     `ip link show` without `-s` prints no statistics or xstats; `IFLA_DEVLINK_PORT` and
     `IFLA_DPLL_PIN` are not printed.
+- Printed names and the parser. A name of `[A-Za-z0-9_.:-]` (`SAFE_TOKEN`) cannot split the text
+  or open or close a `<...>` group, but it can still start one of the parser's own patterns: a
+  qdisc named `can` prints `qdisc can state UP`, and the parser's first `can [<...>] state NAME`
+  match is then `UP`, not the CAN line's `ERROR-ACTIVE`. The parser's patterns
+  (`lib/canbus.py` `interface_state`) are: the last `<...>` on the header line (flags), the last
+  `mtu N` on the header line, the first `bitrate N`, `restart-ms N`, `can <...>` and
+  `can [<...>] state NAME` anywhere, and `LISTEN-ONLY` in any `<...>` group. Every printed name
+  sits between fixed words, never beside another name, and the fixed word before it is never a
+  pattern keyword, so a name can change a match only by starting a pattern itself. Each pattern
+  starts at a word boundary with one of `can`, `state`, `bitrate`, `restart-ms`, `mtu`
+  (`PARSER_KEYWORDS`, which a test derives from the parser's source); the header-line anchor
+  `^N:` always matches the header line first, since it always carries the flags and `mtu`.
+  `parser_inert_token` (`lib/iproute2_link_print_config.py`) therefore admits a `SAFE_TOKEN`
+  holding none of those words at a word boundary. Per name:
+
+  | Name | Printed (6.1 and 6.15) | Patterns it could pre-empt or alter | Check |
+  | --- | --- | --- | --- |
+  | Channel (`IFLA_IFNAME`) | header line, `N: can0: <flags>` | none (`can` then a digit) | must equal the requested `can[0-9]{1,12}` |
+  | Qdisc | header line, `mtu N qdisc <id> state <OPER>` (or `mode`, `group`, `qlen` when those are absent) | `can [<...>] state NAME` (any id ending `can` at a word start), the last `mtu N`, the flags group | allowlist `QDISC_NAMES`: the 35 root qdisc ids Linux 6.12 registers (`net/sched`), a closed kernel set; the Pi prints `pfifo_fast` (up) and `noop` (down) |
+  | Group 0's name | header line, `group <name> qlen N` | the flags group (last `<...>`), the last `mtu N` | `parser_inert_token`: the name is host configuration, an open set |
+  | Parent bus | details line, `parentbus <name> parentdev` | first `bitrate N`, `restart-ms N`, `can <...>`, `can ... state`, when the real one is absent or later | allowlist `PARENT_BUS_NAMES` (`usb`, `pci`, `platform`, `spi`, `i2c`, `sdio`, `virtio`, `amba`), a closed kernel set of bus types; the Pi prints `usb` |
+  | Parent device | details line, `parentdev <name> `, last before the end of the text (only refused attributes print after it) | as for the parent bus | `parser_inert_token`: the name's form depends on the bus (`1-1.4.2:1.0` on the Pi, `spi0.0`, PCI addresses) |
+  | Bit-timing constant driver names | CAN lines, `\n\t  <name>: tseg1 ...` and `\n\t  <name>: dtseg1 ...`, after a line ending in a number or `]` | first `bitrate N` (a down link prints no bit timing, so the first would come after the name), `restart-ms N` | `parser_inert_token`: one name per driver, an open set; the Pi prints `gs_usb` |
+
+  The allowlists' members also pass `parser_inert_token` (a test checks it), so every admitted
+  name passes the mechanical check. The check refuses more than needed (`canary`, `x.mtu`),
+  which only sends the call to `ip`.
 - Host print settings, checked on every call by `lib/iproute2_link_print_config.py` (any
   uncertainty sends the call to `ip`):
   - Group 0's name. `print_linkinfo` prints `group <name>` on the header line from
@@ -129,8 +157,8 @@ the netlink path, or a kernel `ENODEV` sends the call to `ip`:
     mtime_ns, ctime_ns); a file is re-read when its key changes, through `O_NOFOLLOW` with
     `fstat` before and after the read, and its classification (never a link answer) is cached
     against that key unless it changed in the last two seconds. A netlink answer needs the
-    effective name to be a safe token (as above); where 6.1 and 6.15 would read different files
-    (the `/etc` file absent) the `/usr` file's name must be safe too. Any other line shape than
+    effective name to pass `parser_inert_token` (as above); where 6.1 and 6.15 would read
+    different files (the `/etc` file absent) the `/usr` file's name must pass too. Any other line shape than
     `<decimal or 0x-hex id> <name> [# comment]`, a NUL, a line `fgets` would split, a file over
     64 KiB, anything but a regular file (a symlink included), or any `lstat`, open or read error
     falls back.
@@ -239,6 +267,18 @@ On the branch, all passing in `python3 run_tests.py`:
   (passive-ready, the spare down, the borrowed route with listen-only off, FD, bus-off, fixed
   bitrates, empty alias, group 0, USB parent) answer from netlink without `ip`, equal to `ip`'s
   parse; every parity case reads as `ip` through the wrapper.
+- Printed names (`test_netlink_link_tokens.py`): each name kind (qdisc, parent bus, parent
+  device, both bit-timing constant names) is replaced in each of the Pi's four captured replies
+  and in the `ip` text captured with it by each of 21 names built from the parser's words (`can`,
+  `x.can`, `vxcan`, `state`, `bitrate500000`, `restart-ms`, `LISTEN-ONLY`, `ONE-SHOT`, ...); the
+  wrapper's answer equals the parser's reading of that text. Against a check of `SAFE_TOKEN`
+  alone, every qdisc ending in `can` at a word start fails (netlink `ERROR-ACTIVE` or `STOPPED`,
+  `ip` `UP` or `DOWN`). Ordinary names (`pfifo_fast`, `noqueue`, `noop`, `usb`, the Pi's parent
+  devices, `gs_usb`) answer from netlink without `ip`; names outside an allowlist fall back;
+  `PARSER_KEYWORDS` equals the words of the parser's regexes, read from its source; every
+  allowlisted name passes `parser_inert_token`. Group 0's name has the same differential test in
+  `test_iproute2_link_print_config.py`, and a qdisc test in `test_netlink_link_fallback.py`
+  replaces the reply's only qdisc attribute rather than adding a second.
 - Consumers (`test_netlink_link_consumers.py`), each run with the plain `ip` reader and with the
   wrapper whose netlink reads fail, compared whole: (a) stable generation and (b) startup plus a
   generation change, with C-CAN needing configure and the spare needing keep-down: identical

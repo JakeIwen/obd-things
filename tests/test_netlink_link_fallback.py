@@ -186,7 +186,6 @@ class FallThroughTests(unittest.TestCase):
             "vf list": {nl.IFLA_VFINFO_LIST: b""},
             "group": {nl.IFLA_GROUP: u32(5)},
             "xdp attached": {nl.IFLA_XDP: nested((nl.IFLA_XDP_ATTACHED, u8(2)))},
-            "qdisc with brackets": {nl.IFLA_QDISC: b"<LISTEN-ONLY>\0"},
             "parent dev with space": {nl.IFLA_PARENT_DEV_NAME: b"bitrate 5\0"},
             "parent bus unterminated": {nl.IFLA_PARENT_DEV_BUS_NAME: b"usb"},
             "repeated top attribute": {nl.IFLA_MTU: u32(72)},
@@ -194,6 +193,12 @@ class FallThroughTests(unittest.TestCase):
         for label, extra in cases.items():
             with self.subTest(label):
                 self.assert_reply_falls_through(replace(PASSIVE, extra_top=extra))
+
+    def test_qdisc_names_outside_the_kernel_list(self):
+        # The reply's only qdisc attribute is replaced, so the name alone decides.
+        for qdisc in ("<LISTEN-ONLY>", "can", "x.can", "my_qdisc", "teql0"):
+            with self.subTest(qdisc):
+                self.assert_reply_falls_through(replace(PASSIVE, qdisc=qdisc))
 
     def test_links_the_mapping_does_not_model(self):
         cases = {
@@ -273,6 +278,7 @@ class InDomainTests(unittest.TestCase):
                 nl.IFLA_GROUP: u32(0), nl.IFLA_PROTO_DOWN: u8(0),
                 nl.IFLA_XDP: nested((nl.IFLA_XDP_ATTACHED, u8(0))),
             }),
+            "noqueue qdisc": replace(PASSIVE, qdisc="noqueue"),
             "usb parent": replace(PASSIVE, extra_top={
                 nl.IFLA_PARENT_DEV_NAME: b"1-1.2:1.0\0", nl.IFLA_PARENT_DEV_BUS_NAME: b"usb\0",
             }),

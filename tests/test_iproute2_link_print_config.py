@@ -26,7 +26,7 @@ from lib.iproute2_link_print_config import (
     Iproute2Paths,
     LinkPrintConfig,
 )
-from tests.netlink_link_fixtures import FakeRouteSocket, FixedPrintConfig
+from tests.netlink_link_fixtures import ADVERSARIAL_NAMES, FakeRouteSocket, FixedPrintConfig
 from tests.test_netlink_pi_replies import LINKS, replayed
 
 # The Pi's /etc/iproute2/group (Debian's packaged file).
@@ -100,6 +100,17 @@ class WrapperDifferentialTests(Case):
         self.assertEqual(ip_runs, 0)
         self.assertEqual(state, ip_parse(LINKS["can0"]["ip_details"]))
         self.assertIs(state.up, True)
+
+    def test_group_zero_names_built_from_parser_words_read_as_ip(self):
+        # "group <name> qlen 10" on the header line; the wrapper must equal
+        # ip's parse of that text, from netlink or by falling through.
+        for value in ADVERSARIAL_NAMES:
+            name = value.decode()
+            with self.subTest(name=name):
+                text = ip_text(name)
+                state, ip_runs = self.read(f"0 {name}\n", text)
+                self.assertEqual(state, ip_parse(text))
+                self.assertIn(ip_runs, (0, 1))
 
     def test_the_group_file_changing_between_calls_in_one_process(self):
         config = self.files.config()

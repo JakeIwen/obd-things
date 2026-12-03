@@ -66,6 +66,7 @@ class Link:
     # Further top-level attributes, type -> payload, appended after the rest.
     extra_top: dict = field(default_factory=dict)
     ifi_type: int = nl.ARPHRD_CAN
+    qdisc: str = "pfifo_fast"
 
 
 def u32(value):
@@ -106,7 +107,7 @@ def link_payload(link, *, reply_name=None):
     out += attr(nl.IFLA_IFNAME, name + b"\0")
     if link.mtu is not None:
         out += attr(nl.IFLA_MTU, u32(link.mtu))
-    out += attr(IFLA_QDISC, b"pfifo_fast\0")
+    out += attr(IFLA_QDISC, link.qdisc.encode() + b"\0")
     out += attr(IFLA_OPERSTATE, bytes([6 if link.flags & nl.IFF_UP else 2]))
     if link.kind is not None:
         info = attr(nl.IFLA_INFO_KIND, link.kind.encode() + b"\0")
@@ -153,7 +154,7 @@ def ip_details_text(link):
     if link.mtu is not None:
         text += f"mtu {link.mtu} "
     state = "UP" if flags & nl.IFF_UP else "DOWN"
-    text += f"qdisc pfifo_fast state {state} mode DEFAULT group default qlen 10"
+    text += f"qdisc {link.qdisc} state {state} mode DEFAULT group default qlen 10"
     text += "\n    link/can  promiscuity 0 allmulti 0 minmtu 0 maxmtu 0 "
     if link.kind is not None:
         text += f"\n    {link.kind} "
@@ -183,6 +184,68 @@ def _can_text(link):
         values = ", ".join(f"{v:8d}" for v in link.bitrate_const)
         text += f"\n\t  bitrate {shown}\n\t      [{values} ]"
     return text + "\n\t  clock 48000000 "
+
+
+# Free-text names built from the ``canbus`` parser's pattern words, for
+# differential tests that put each where ``ip`` prints a kernel, driver or
+# host name. Each fits a 15-character bit-timing constant name.
+ADVERSARIAL_NAMES = (
+    b"can", b"x.can", b"x-can", b"x:can", b"1-1.4:can", b"vxcan", b"m_can",
+    b"state", b"can:state", b"bitrate", b"mtu", b"restart-ms", b"LISTEN-ONLY",
+    b"ONE-SHOT", b"FD", b"UP", b"bitrate500000", b"mtu72", b"restart-ms100",
+    b"can0", b"16",
+)
+
+
+def _raw_attributes(data):
+    """(type with its flags, payload) per attribute, for re-encoding a captured reply."""
+    items = []
+    offset = 0
+    while offset < len(data):
+        length, kind = nl.RTA_HDR.unpack_from(data, offset)
+        items.append((kind, data[offset + nl.RTA_HDR.size : offset + length]))
+        offset += nl._align(length)
+    return items
+
+
+def _reencode(items, replacements):
+    return b"".join(
+        nl._attribute(kind, replacements.get(kind & ~nl.NLA_F_NESTED, lambda payload: payload)(payload))
+        for kind, payload in items
+    )
+
+
+def edit_reply(datagram, *, top=None, can=None):
+    """A captured RTM_NEWLINK datagram with some attribute payloads replaced, re-framed.
+
+    ``top`` and ``can`` map a top-level or CAN data attribute type to a new
+    payload, or to a function of the old payload; every other attribute
+    (order, flags, bytes) is kept, and the outer lengths are recomputed.
+    """
+    header, payload = datagram[: nl.NLMSG_HDR.size], datagram[nl.NLMSG_HDR.size :]
+    ifinfo, rest = payload[: nl.IFINFOMSG.size], payload[nl.IFINFOMSG.size :]
+
+    def edits(table):
+        return {kind: (new if callable(new) else lambda _old, new=new: new) for kind, new in (table or {}).items()}
+    can_edits = edits(can)
+    top_edits = edits(top)
+    if can_edits:
+        def edit_info(info):
+            return _reencode(_raw_attributes(info), {nl.IFLA_INFO_DATA: lambda data: _reencode(_raw_attributes(data), can_edits)})
+        top_edits[nl.IFLA_LINKINFO] = edit_info
+    body = ifinfo + _reencode(_raw_attributes(rest), top_edits)
+    _length, kind, flags, seq, pid = nl.NLMSG_HDR.unpack_from(header)
+    return nl.NLMSG_HDR.pack(nl.NLMSG_HDR.size + len(body), kind, flags, seq, pid) + body
+
+
+def replay_datagram(datagram):
+    """A route socket answering with ``datagram``, given this request's sequence and port."""
+    data = bytearray(datagram)
+
+    def build(seq, pid):
+        struct.pack_into("=II", data, 8, seq, pid)
+        return bytes(data)
+    return FakeRouteSocket(build)
 
 
 def completed_ip(link, returncode=0):

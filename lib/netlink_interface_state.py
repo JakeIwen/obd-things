@@ -48,7 +48,13 @@ first line as the link flags and the last ``mtu N`` there, the first ``can
 <...>``, ``bitrate N``, ``state`` and ``restart-ms N`` anywhere, and
 ``LISTEN-ONLY`` in any ``<...>`` group. Anything in a reply that makes ``ip``
 print text the kernel attributes alone do not determine, or that the mapping
-above does not model, sends the call to ``ip``. :func:`_domain_problem` lists
+above does not model, sends the call to ``ip``. Kernel and driver names ``ip``
+prints verbatim are admitted only when they cannot start or alter one of those
+matches: the qdisc and the parent bus from allowlists of kernel names, the
+parent device and the bit-timing constants' driver names through
+:func:`~lib.iproute2_link_print_config.parser_inert_token` (a qdisc named
+``can`` followed by ``state UP`` is what the parser would otherwise read as
+the controller state). :func:`_domain_problem` lists
 each rule and the iproute2 print it guards; the host settings that also shape
 that text (the group-0 name and a CAN link plugin) are checked per call by
 :mod:`lib.iproute2_link_print_config`.
@@ -71,8 +77,7 @@ from dataclasses import dataclass
 
 from lib import canbus
 from lib.canbus import CAN_FD_MTU, CLASSICAL_CAN_MTU, InterfaceState
-from lib.iproute2_link_print_config import HOST_LINK_PRINT_CONFIG
-from lib.iproute2_link_print_config import SAFE_TOKEN as _SAFE_TOKEN
+from lib.iproute2_link_print_config import HOST_LINK_PRINT_CONFIG, parser_inert_token
 
 # Linux values from include/uapi/linux/{netlink,rtnetlink,if_link,if,
 # if_arp}.h and include/uapi/linux/can/netlink.h. In if_link.h's IFLA enum,
@@ -540,13 +545,29 @@ _REFUSED_TOP = {
     IFLA_PROP_LIST: "alternative names",  # "altname <name>" lines
     IFLA_ALT_IFNAME: "alternative names",
 }
-# Kernel and driver names ``ip`` prints verbatim; each must be a safe token.
+# Root qdisc ids Linux 6.12 registers (``Qdisc_ops.id`` in net/sched/sch_*.c).
+# ``ingress`` and ``clsact`` are never a root qdisc, and ``teql`` names its
+# qdisc after its device, so those are left out.
+QDISC_NAMES = frozenset({
+    b"bfifo", b"blackhole", b"cake", b"cbs", b"choke", b"codel", b"drr", b"etf",
+    b"ets", b"fq", b"fq_codel", b"fq_pie", b"gred", b"hfsc", b"hhf", b"htb", b"mq",
+    b"mqprio", b"multiq", b"netem", b"noop", b"noqueue", b"pfifo", b"pfifo_fast",
+    b"pfifo_head_drop", b"pie", b"plug", b"prio", b"qfq", b"red", b"sfb", b"sfq",
+    b"skbprio", b"taprio", b"tbf",
+})
+# Bus types (``struct bus_type`` names) a CAN controller's parent device sits on.
+PARENT_BUS_NAMES = frozenset({b"amba", b"i2c", b"pci", b"platform", b"sdio", b"spi", b"usb", b"virtio"})
+# Kernel and driver names ``ip`` prints verbatim, each with the check that
+# keeps the ``canbus`` parser's reading of the text unchanged. A closed kernel
+# vocabulary is an allowlist (each member also passes parser_inert_token,
+# which tests/test_netlink_link_tokens.py checks); an open one must pass
+# parser_inert_token. The plan's domain section has the per-name table.
 _TOKEN_TOP = {
-    IFLA_QDISC: "qdisc name",  # "qdisc <id>" on line 1
-    IFLA_PARENT_DEV_NAME: "parent device name",  # "parentdev <name>"
-    IFLA_PARENT_DEV_BUS_NAME: "parent bus name",  # "parentbus <name>"
+    IFLA_QDISC: ("qdisc name", QDISC_NAMES.__contains__),  # "qdisc <id> state ..." on line 1
+    IFLA_PARENT_DEV_BUS_NAME: ("parent bus name", PARENT_BUS_NAMES.__contains__),  # "parentbus <name>"
+    IFLA_PARENT_DEV_NAME: ("parent device name", parser_inert_token),  # "parentdev <name>"
 }
-# Driver strings inside the CAN data: can_print_opt prints " <name>:".
+# Driver names inside the CAN data: can_print_opt prints "\n\t  <name>: tseg1 ...".
 _TOKEN_CAN = {
     IFLA_CAN_BITTIMING_CONST: "bit-timing constant name",
     IFLA_CAN_DATA_BITTIMING_CONST: "data bit-timing constant name",
@@ -585,9 +606,11 @@ def _top_problem(channel, ifi_type, top):
             return label
     if top.get(IFLA_IFALIAS, b"").strip(b"\0"):
         return "interface alias set"  # "alias <text>"
-    for kind, label in _TOKEN_TOP.items():
-        if kind in top and not _safe_token(top[kind]):
-            return label
+    for kind, (label, admitted) in _TOKEN_TOP.items():
+        if kind in top:
+            text = _string_payload(top[kind])
+            if text is None or not admitted(text):
+                return label
     if top.get(IFLA_GROUP, bytes(4)) != bytes(4):
         # Group names come from the host's iproute2 group file; only group 0's
         # name is validated (lib.iproute2_link_print_config).
@@ -625,16 +648,16 @@ def _can_problem(data):
             if (
                 len(data[kind]) != CAN_BITTIMING_CONST_SIZE
                 or not nul
-                or _SAFE_TOKEN.fullmatch(text) is None
+                or not parser_inert_token(text)
             ):
                 return label
     return None
 
 
-def _safe_token(payload):
-    """A NUL-terminated string (NUL padding allowed) whose text is a safe token."""
+def _string_payload(payload):
+    """The text of a NUL-terminated string attribute (NUL padding allowed), else None."""
     text, nul, rest = payload.partition(b"\0")
-    return bool(nul) and not rest.strip(b"\0") and _SAFE_TOKEN.fullmatch(text) is not None
+    return text if nul and not rest.strip(b"\0") else None
 
 
 __all__ = (
@@ -642,6 +665,8 @@ __all__ = (
     "LinkStateReadError",
     "NETLINK_CHANNEL",
     "NetlinkLinkRead",
+    "PARENT_BUS_NAMES",
+    "QDISC_NAMES",
     "interface_state_netlink_or_ip",
     "netlink_interface_state",
     "read_netlink_link",
