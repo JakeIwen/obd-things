@@ -86,7 +86,7 @@ from lib.iproute2_link_print_config import HOST_LINK_PRINT_CONFIG, parser_inert_
 # pi_can_link_replies.json (real kernel replies) checks these against a kernel. The socket module lacks most
 # of them, and macOS (where the tests run) has no AF_NETLINK at all.
 AF_NETLINK = 16
-AF_UNSPEC = 0
+AF_PACKET = 17
 NETLINK_ROUTE = 0
 NLMSG_HDR = struct.Struct("=IHHII")  # len, type, flags, seq, pid
 NLMSG_ERROR = 2
@@ -131,7 +131,6 @@ IFLA_INFO_DATA = 2
 IFLA_INFO_SLAVE_KIND = 4
 IFLA_INFO_SLAVE_DATA = 5
 RTEXT_FILTER_VF = 1 << 0
-RTEXT_FILTER_SKIP_STATS = 1 << 3
 IFLA_CAN_BITTIMING = 1
 IFLA_CAN_BITTIMING_CONST = 2
 IFLA_CAN_STATE = 4
@@ -173,8 +172,9 @@ NETLINK_CHANNEL = re.compile(r"can[0-9]{1,12}")
 # then runs ``ip``. A sendto blocked on the kernel's rtnl lock is not bounded,
 # exactly as the ``ip`` process is not.
 DEFAULT_TIMEOUT_SECONDS = 0.5
-# A CAN link's reply with statistics skipped is about 1 KiB; MSG_TRUNC still
-# rejects anything larger rather than parsing part of it.
+# A CAN link's reply, statistics included, is about 1 KiB (980 to 1020 bytes
+# on the Pi); MSG_TRUNC still rejects anything larger rather than parsing
+# part of it.
 RECEIVE_BUFFER_BYTES = 32 * 1024
 
 _SEQUENCE = itertools.count(1)
@@ -341,13 +341,15 @@ def _attribute(kind, payload):
 
 
 def _getlink_request(name, sequence):
-    # The same request iproute2's ll_link_get sends for a name: no index, the
-    # VF/skip-stats filter, and the NUL-terminated IFLA_IFNAME.
-    body = IFINFOMSG.pack(AF_UNSPEC, 0, 0, 0, 0)
-    body += _attribute(
-        IFLA_EXT_MASK, struct.pack("=I", RTEXT_FILTER_VF | RTEXT_FILTER_SKIP_STATS)
-    )
+    # The request whose reply ``ip -details link show <name>`` prints, as
+    # iproute2 6.1's iplink_get sends it (seen in strace on the Pi): family
+    # AF_PACKET (ipaddr_list_link's preferred_family), no index, the
+    # NUL-terminated IFLA_IFNAME, then IFLA_EXT_MASK RTEXT_FILTER_VF. The
+    # kernel has no AF_PACKET RTM_GETLINK handler and answers it with the
+    # AF_UNSPEC one, rtnl_getlink.
+    body = IFINFOMSG.pack(AF_PACKET, 0, 0, 0, 0)
     body += _attribute(IFLA_IFNAME, name + b"\0")
+    body += _attribute(IFLA_EXT_MASK, struct.pack("=I", RTEXT_FILTER_VF))
     return NLMSG_HDR.pack(NLMSG_HDR.size + len(body), RTM_GETLINK, NLM_F_REQUEST, sequence, 0) + body
 
 

@@ -64,14 +64,29 @@ Two limits of that rule, stated plainly:
   is trusted again. The domain is a denylist of what those versions print; an allowlist of
   attribute types is not part of the design.
 
-Why in-domain values are equal: both readers end in the same kernel function. `ip` resolves the
-name with an `RTM_GETLINK` by `IFLA_IFNAME` (iproute2 `lib/ll_map.c` `ll_link_get`), then fetches the
-link by index (`ip/ipaddress.c` `ipaddr_link_get`). The netlink read sends the first of those
-requests (same `IFLA_EXT_MASK`). Both are answered by `rtnl_getlink` → `rtnl_fill_ifinfo` (Linux
-`net/core/rtnetlink.c`) and `can_fill_info` (`drivers/net/can/dev/netlink.c`). Differences can
-only come from how `ip` prints and how `canbus` parses; the module mirrors the mapping field by
-field (its docstring), and the domain excludes every reply whose printed text the mapping does
-not model.
+Why in-domain values are equal: the netlink read sends the very request whose reply `ip` prints.
+`ip -details link show can0` sends two `RTM_GETLINK` requests by name (6.1.0 and 6.15.0 source,
+and `strace` on the Pi, iproute2 6.1.0). First, `ipaddr_list_flush_or_save` resolves the name
+through `ll_name_to_index` → `ll_link_get` (`lib/ll_map.c`) on a socket of its own: `ifi_family`
+0, `IFLA_EXT_MASK` = 9 (`RTEXT_FILTER_VF | RTEXT_FILTER_SKIP_STATS`), then `IFLA_IFNAME`; that
+reply only fills the name cache. Then, because only a device was named, it calls
+`iplink_get(name, ...)` (`ip/iplink.c`) on its main socket and prints that reply: `ifi_family`
+`AF_PACKET` (0x11, `ipaddr_list_link`'s `preferred_family`), `IFLA_IFNAME`, then `IFLA_EXT_MASK`,
+`NLM_F_REQUEST`. In 6.1.0 that mask is `RTEXT_FILTER_VF` (1); 6.15.0 differs only there, passing
+`RTEXT_FILTER_VF` (while `filter.vfinfo` is set, the default) and adding
+`RTEXT_FILTER_SKIP_STATS` without `-s`, so 9. The netlink read sends 6.1.0's printed request
+byte for byte (Pi's version; the captured fixtures were taken with it). The kernel has no
+`AF_PACKET` handler for `RTM_GETLINK`, so `rtnetlink_rcv_msg` answers with the `AF_UNSPEC` one:
+`rtnl_getlink` → `rtnl_fill_ifinfo` (Linux 6.12 `net/core/rtnetlink.c`) and `can_fill_info`
+(`drivers/net/can/dev/netlink.c`). The mask changes nothing a CAN link's reply holds: 6.12's
+`rtnl_fill_ifinfo` sends `IFLA_STATS` and `IFLA_STATS64` whatever the mask
+(`RTEXT_FILTER_SKIP_STATS` only drops per-VF statistics inside `IFLA_VFINFO_LIST`), so the reply
+carries the statistics attributes under 6.15.0's mask too, and `RTEXT_FILTER_VF` is in both.
+`ip link show` without `-s` prints no statistics, and the domain neither reads nor refuses them,
+so the domain is unaffected; the Pi's replies are 980 to 1020 bytes against the 32 KiB receive
+bound. Differences can only come from how `ip` prints and how `canbus` parses; the module
+mirrors the mapping field by field (its docstring), and the domain excludes every reply whose
+printed text the mapping does not model.
 
 ## The runtime-checked domain
 
@@ -313,7 +328,7 @@ On the branch, all passing in `python3 run_tests.py`:
   netlink test injects its print settings, so none reads the host's
   iproute2 files.
 - Reader (`test_netlink_interface_state.py`): parity cases including the spare and borrowed-route
-  cases, protocol strictness, the receive bound starting after the send, and a Linux-only class
+  cases, the request pinned byte for byte to the one `ip` 6.1.0 prints from, protocol strictness, the receive bound starting after the send, and a Linux-only class
   reading `lo` and a missing name.
 
 - Integration (`tests/test_vehicle_data.py` `test_main_uses_only_role_aware_runtime`): `main`
@@ -392,11 +407,15 @@ module can stay, since nothing else calls it.
 
 ## What cannot be verified off the Pi
 
-- Any CAN attribute from the real driver, the reply size (assumed about 1 KiB, bounded at 32 KiB
-  by `MSG_TRUNC`), whether the Pi's replies fall inside the domain, the armed and bus-off states,
-  a USB unplug during a read, and behaviour under the Pi's load. The local Linux VM (kernel
-  6.1, iproute2 6.1.0) matched for `lo`, `eth0` and a missing name, which verifies the socket
-  protocol and `ENODEV`, not the CAN mapping.
+- Any CAN attribute from the real driver beyond the four captured replies, the reply size of other
+  adapters (the Pi's are 980 to 1020 bytes, bounded at 32 KiB by `MSG_TRUNC`), whether live
+  replies stay inside the domain, the armed and bus-off states, a USB unplug during a read, and
+  behaviour under the Pi's load. The local Linux VM (kernel 6.1, iproute2 6.1.0) matched for
+  `lo`, `eth0` and a missing name with the reader's earlier request (`ifi_family` 0, mask 9),
+  which verified the socket protocol and `ENODEV`, not the CAN mapping. The reader has not yet
+  sent its current request (`AF_PACKET`, mask 1) to a real kernel; Pi step 3's real-kernel class
+  and comparison do. The captured fixtures are replies to a request with the same attributes and
+  mask (the fixture's `_about`).
 - The CPU saving (the VM measured about 500 µs of CPU per `ip` read against about 18 µs per
   netlink read; the Pi's fork and exec cost more).
 

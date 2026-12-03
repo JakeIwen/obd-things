@@ -128,14 +128,16 @@ class RequestTests(unittest.TestCase):
         data, address = fake.sent[0]
         length, kind, flags, seq, pid = nl.NLMSG_HDR.unpack_from(data)
         self.assertEqual((length, kind, flags, pid, address), (len(data), nl.RTM_GETLINK, nl.NLM_F_REQUEST, 0, (0, 0)))
-        family, _type, index, ifi_flags, change = nl.IFINFOMSG.unpack_from(data, 16)
-        self.assertEqual((family, index, ifi_flags, change), (0, 0, 0, 0))
-        attrs = nl._attributes(data[32:])
-        self.assertEqual(attrs[nl.IFLA_IFNAME], b"can0\0")
-        self.assertEqual(
-            attrs[nl.IFLA_EXT_MASK],
-            struct.pack("=I", nl.RTEXT_FILTER_VF | nl.RTEXT_FILTER_SKIP_STATS),
+        # The request ip 6.1 prints from (strace on the Pi): RTM_GETLINK,
+        # NLM_F_REQUEST, family AF_PACKET (0x11), IFLA_IFNAME "can0" then
+        # IFLA_EXT_MASK 1, byte for byte.
+        expected = (
+            struct.pack("=IHHII", 52, 18, 0x01, seq, 0)
+            + struct.pack("=BxHiII", 0x11, 0, 0, 0, 0)
+            + struct.pack("=HH", 9, 3) + b"can0\0" + bytes(3)
+            + struct.pack("=HHI", 8, 29, 1)
         )
+        self.assertEqual(data, expected)
         self.assertEqual(fake.bound, (0, 0))
 
     def test_sequence_numbers_differ_between_reads(self):

@@ -64,6 +64,13 @@ class PiReplyTests(unittest.TestCase):
         spare = ip_state("can3")
         self.assertEqual((spare.up, spare.bitrate, spare.controller_state), (False, None, "STOPPED"))
 
+    def test_replies_to_the_printing_request_fit_the_receive_buffer(self):
+        # Captured with ip's printed request (IFLA_EXT_MASK 1, statistics
+        # included); MSG_TRUNC refuses anything past the buffer.
+        for name, link in LINKS.items():
+            with self.subTest(name):
+                self.assertLess(len(bytes.fromhex(link["reply_hex"])), nl.RECEIVE_BUFFER_BYTES // 16)
+
     def test_attribute_numbers_match_the_kernel(self):
         # Each constant the domain reads, located in a real reply by its value.
         payload = bytes.fromhex(LINKS["can0"]["reply_hex"])[nl.NLMSG_HDR.size :]
