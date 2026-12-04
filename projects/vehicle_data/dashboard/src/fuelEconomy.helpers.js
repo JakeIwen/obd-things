@@ -61,13 +61,6 @@ export function instantFigure(mph, rec) {
   return mpg === null ? NO_FIGURE : figure(capped(mpg));
 }
 
-/** Sub-line under the live rate on page 2: `now 20.0 mpg`, `coasting, no fuel`, or empty. */
-export function instantText(mph, rec) {
-  const mpg = instantMpg(mph, rec);
-  if (mpg === null) return "";
-  return mpg === Infinity ? "coasting, no fuel" : "now " + capped(mpg) + " mpg";
-}
-
 /**
  * History line for the broker's 7- and 30-day figures, e.g.
  * `Fuel economy 15.2 mpg over 7 days · 15.0 mpg over 30 days`; null when neither has one.

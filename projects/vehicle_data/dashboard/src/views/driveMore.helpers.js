@@ -1,6 +1,6 @@
 /**
- * Pure helpers for Drive page 2 ("Sensors", design 3.1.1): the radar aim tile, the gear
- * estimate and the shaft-speed ratio. No DOM, no signals; node-testable.
+ * Pure helpers for Drive page 2 ("Sensors", design 3.1.1): the radar aim tile and the
+ * shaft-speed ratio. No DOM, no signals; node-testable.
  */
 
 import { aimText, parkedChangeText } from "../radarAim.js";
@@ -91,17 +91,6 @@ export function radarTileModel(input) {
   let note = "";
   if (!live) note = hasValue && isFinite(newest) ? "Not reading · last " + fmtTime(newest, new Date(nowMs)) : "Not reading";
   return { live, note, axes };
-}
-
-/**
- * Gear estimate text: `~7` while the record is current, else `—`. The broker publishes the
- * estimate only while moving; its quality is below the driver-qualified set, so the tilde stays.
- * @param {{available?: boolean, stale?: boolean, value?: *}|null} rec metric record from the store
- */
-export function gearText(rec) {
-  if (!rec || rec.available !== true || rec.stale) return DASH;
-  const v = typeof rec.value === "string" ? rec.value.trim() : isNum(rec.value) ? String(rec.value) : "";
-  return v ? "~" + v : DASH;
 }
 
 /**

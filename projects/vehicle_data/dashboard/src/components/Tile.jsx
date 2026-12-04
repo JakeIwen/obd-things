@@ -51,17 +51,18 @@ export function BandBar({ name }) {
  * @param {{name: string, label: string, area?: string, size?: 'hero'|'large'|'value',
  *          band?: boolean, spark?: boolean, sub?: import('@preact/signals').ReadonlySignal<string>,
  *          extra?: any, detail?: any, onClick?: Function, decimals?: number, showUnit?: boolean,
- *          overspeed?: import('@preact/signals').ReadonlySignal<boolean>, value?: any}} props
+ *          overspeed?: import('@preact/signals').ReadonlySignal<boolean>, value?: any, chart?: boolean}} props
  *   `sub` is an optional live sub-line (e.g. the torque under Power); when the value is
  *   held, the held time stamp replaces it. `overspeed` tints the value soft red while true.
  *   `value` is an optional node replacing the numeral text (state, held time stamp, colour and band stay the metric's, so it must not imply fresher data than that state).
- *   A tile with `spark` and no `onClick` opens the full chart dialog when tapped.
+ *   A tile with `spark` (or `chart`, for one without a sparkline) and no `onClick` opens the full
+ *   chart dialog when tapped.
  *   `extra` renders beside the numeral; `detail` renders under it, above the band and sub-line.
  */
-export function Tile({ name, label, area, size = "value", band = false, spark = false, sub, extra, detail, onClick, decimals, showUnit = true, overspeed, value }) {
+export function Tile({ name, label, area, size = "value", band = false, spark = false, sub, extra, detail, onClick, decimals, showUnit = true, overspeed, value, chart = false }) {
   const m = tileModel(name, decimals === undefined ? undefined : { decimals });
   // A tile with a graph opens it full size when tapped, unless the view gave the tile its own tap.
-  const opensChart = spark && !onClick;
+  const opensChart = (spark || chart) && !onClick;
   const openChart = () => openDialog("chart", { name, label, decimals });
   const onKeyDown = (ev) => {
     if (ev.target === ev.currentTarget && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); openChart(); }

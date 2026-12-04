@@ -400,7 +400,7 @@ samples. The cluster's post-cancel "ACC Ready" text corresponds to API
 popups and display latency mean a CAN setting need not be visible in every
 video frame. Unknown state/index pairs remain withheld.
 The dashboard shows a four-bar `Gap n / 4` readout beside Speed on Drive
-page 1 and ACC set speed on page 2. Both use the same current observation;
+page 1, in the same tile as the ACC set speed. Both use the same current observation;
 standby retains the selected gap and explicitly marks the saved speed.
 
 They are display information only: no warning, notification or safety logic
@@ -907,8 +907,8 @@ activation are covered by the [systemd installation runbook](docs/systemd-instal
   timers are the DTC poll and the shared 10 s sparkline redraw. Status-lite is
   published only when its stable projection changes.
 - Views: Drive (page 1 fits one portrait screen; page 2 "Sensors" is a lazy
-  chunk with speed limit, ACC set speed, gear estimate, radar aim, shaft
-  speeds, power and torque), Parked, Health, History and System. Dialogs:
+  chunk with fuel tank and rate, odometer, radar aim, turbine and output
+  shaft speeds, target torque, intake air and A/C high side), Parked, Health, History and System. Dialogs:
   event history, Ask Codex / Add Early Warning (needs
   `van-telemetry-advisor.service`, see [warning chat](docs/warning-chat.md)),
   the per-device customiser and the oil-change sheet. The guarded DTC scan

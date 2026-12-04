@@ -97,42 +97,40 @@ what they meant and where that information lives now.
 
 - **Speed**: C-CAN frame `0x101`, 12-bit field, raw ÷ 16 km/h, shown in mph. Observed scale.
 - **RPM**: C-CAN frame `0x0FC`, bytes 0–1, low two bits masked, raw ÷ 4. Observed scale.
-- **Gear** (`~7` under RPM and on Drive page 2): an estimate. It divides turbine speed by output
+- **Gear** (`~7` under RPM on Drive page 1): an estimate. It divides turbine speed by output
   shaft speed (both from frame `0x1F7`) and matches the result against the ZF 9-speed nominal
   ratios. The `~` means estimate, and it is not the gear the transmission computer reports. It
-  appears only while the van is moving. Page 2 also shows the ratio itself, for example
+  appears only while the van is moving. Page 2's Output shaft tile shows the ratio itself, for example
   `ratio 0.70` (7th is about 0.70 and 5th is 1.00). During shifts or torque-converter slip the ratio
   sits between gears, and the estimate can lag or disappear briefly.
 - **Fuel rate and fuel economy** (shown unmarked since 2026-11-13, economy to one decimal; `now` under Speed and MPG in This drive on Drive page 1,
-  Fuel rate on page 2, and on the History Drives card): estimates. The fuel rate is the engine computer's own fuel-flow
+  the page-2 Fuel rate tile (rate only), and the History Drives card): estimates. The fuel rate is the engine computer's own fuel-flow
   figure from C-CAN frame `0x2ED` (the coolant frame), read without asking the engine anything. It
   drops to zero when coasting in gear and reads about 0.4–0.5 gal/h at a warm idle. Since
   2026-11-19 its scale matches fuel actually pumped (1.18 times the engine computer's nominal
   figure, from two fills), so the app reads about 4 % lower mpg than the dash, whose instant and
   trip-average mpg work out to 1.13 times. Drives recorded before that date keep the old scale,
-  so 7- and 30-day economy blends the two until those drives age out. `now 20.0 mpg` (under Speed, and under the rate on
-  page 2) is the instant economy while moving; during the fuel cut it reads `99+` under Speed
-  and `coasting, no fuel` on page 2, like the cluster's capped readout. Drive and 7/30-day economy are
+  so 7- and 30-day economy blends the two until those drives age out. `now 20.0 mpg` (under Speed) is the instant economy while moving; during the fuel cut it reads `99+`, like the
+  cluster's capped readout. Drive and 7/30-day economy are
   average speed over average fuel rate across the Pi's engine-running history samples, one every
   five seconds, so a short drive can be off by a few percent more. Drives recorded before the fuel
   rate was added (October 2026) have no figure, and until a window has a full 7 or 30 days of
   fuel readings it counts only the driving since then and says `since Oct 20` instead.
-- **Speed limit** (Drive page 2, and the sign beside Speed on page 1): the number the
+- **Speed limit** (the sign beside Speed on Drive page 1): the number the
   instrument cluster's traffic-sign display shows, copied from C-CAN frame `0x0E0` byte 0 in mph.
   It is whatever the van's camera last recognised, not a map value: it can lag a new sign, miss
   one, or keep the previous road's limit. It was checked against the cluster on a September 27
-  drive (every noted change matched). The cluster sends 0 when it shows no limit; the page-2 tile
-  then reads `—` and the page-1 sign is hidden.
+  drive (every noted change matched). The cluster sends 0 when it shows no limit; the sign is hidden.
 - **Speeding colour and chime**: more than 15 % over the speed limit (strictly; 63.3 mph in a 55)
   turns Speed's number and the limit sign soft red. Both readings must be current; when the limit
-  goes stale the tile shows `—` and nothing is red. Once that has held without a break for five
+  goes stale the sign disappears and nothing is red. Once that has held without a break for five
   seconds, the dashboard plays one warning chime. It does not repeat while you stay over; it plays
   again after a new speed limit (five more seconds over the new one) or after you have been back
   under the threshold for at least five seconds. The browser allows sound only after the screen
   has been tapped once since the page loaded, so after a reload the first chime is silent until
   then. It uses the cluster's camera-read limit, so a misread sign gives a wrong colour or chime.
   Display information only; it never drives a warning.
-- **ACC** (under Speed on Drive page 1, with the full tile on page 2): the adaptive-cruise set speed from the cluster frame `0x5A0` (byte 3 in
+- **ACC** (the column beside Speed on Drive page 1): the adaptive-cruise set speed from the cluster frame `0x5A0` (byte 3 in
   mph, cross-checked against byte 2 in km/h), checked against the cluster display on the same
   drive. The words under it come from the same frame and were checked against the cluster on a
   September 28 drive, where every noted event matched:
@@ -143,11 +141,12 @@ what they meant and where that information lives now.
   - `fixed cruise`, when regular cruise is in use instead of adaptive cruise. This was seen in
     one short episode only.
 
-  Page 1 keeps the speed limit and adds the cruise set speed, state and `vehicle ahead`.
+  The Speed tile's ACC column shows the cruise set speed and state; the car icon above the gap
+  bars marks a vehicle ahead.
   `Cruise` means fixed-speed cruise. A missing or expired state hides every
   cruise detail, even if a set speed remains cached. Off and ready hide set speed;
-  standby labels it as remembered. On page 2 the standby number is also dimmed.
-  Both pages show the gap beside the speed. Filled bars count the selected
+  standby dims the remembered speed and reads `standby`.
+  The gap sits beside the speed. Filled bars count the selected
   setting; outlines mark the remaining settings. This is a readout, not a
   control. The bars remain in ready/standby, and disappear for fixed cruise,
   ACC off, unavailable/expired data or a lost connection. They do not indicate
@@ -197,9 +196,9 @@ what they meant and where that information lives now.
   highest coolant and average power from the Pi's drive history, refreshed once a minute.
   Speed shows only instant economy, not this drive's average.
 - **Target torque** (Drive page 2): the transmission's requested crankshaft torque from frame
-  `0x100`. It is a command, not a measurement. Compare it with **Torque** beside it to see how
+  `0x100`. It is a command, not a measurement. Compare it with **Torque** under Power on page 1 to see how
   closely the engine follows the request. Negative values on overrun are normal.
-- **Torque** (Drive page 2, and the line under Power on page 1): the same PCM `06DA` estimate as
+- **Torque** (the line under Power on Drive page 1): the same PCM `06DA` estimate as
   above. It is read only while the Pi's engine-running reads are active, so it can show `—` while
   target torque is live.
 - **Turbine and output shaft speeds** (Drive page 2): frame `0x1F7`, observed scale. Turbine speed

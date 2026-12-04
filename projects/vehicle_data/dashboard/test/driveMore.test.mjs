@@ -125,16 +125,6 @@ test("radar tile text carries no provenance jargon", () => {
   for (const t of texts) assert.doesNotMatch(t, /candidate|0845|did|radar_acc|stale|quality/i, t);
 });
 
-test("gearText shows ~gear only while the record is current", () => {
-  assert.equal(H.gearText({ available: true, stale: false, value: "7" }), "~7");
-  assert.equal(H.gearText({ available: true, stale: false, value: " R " }), "~R");
-  assert.equal(H.gearText({ available: true, stale: false, value: 4 }), "~4");
-  assert.equal(H.gearText({ available: true, stale: true, value: "7" }), "—");
-  assert.equal(H.gearText({ available: false, value: "7" }), "—");
-  assert.equal(H.gearText({ available: true, stale: false, value: "" }), "—");
-  assert.equal(H.gearText(null), "—");
-});
-
 test("ratioText needs both shafts and a turning output", () => {
   assert.equal(H.ratioText(2100, 2500), "ratio 0.84");
   assert.equal(H.ratioText(2100, 1000), "ratio 2.10");
@@ -160,10 +150,16 @@ test("Drive registry lists page-2 tiles with unique ids and every id is rendered
   const block = drive.slice(drive.indexOf("export const DRIVE_TILES"), drive.indexOf("];", drive.indexOf("export const DRIVE_TILES")));
   const ids = [...block.matchAll(/(?:id: |\[)"([^"]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(ids).size, ids.length, "ids are unique across both pages");
-  const page2 = ["limit", "acc", "field", "fuel", "gear", "radar", "turbine", "output", "power2", "torque", "target", "odometer"];
+  const page2 = ["field", "fuel", "radar", "turbine", "output", "target", "odometer", "intake", "acpress"];
   for (const id of page2) {
     assert.ok(ids.includes(id), id + " registered");
     assert.ok(more.includes('show("' + id + '")'), id + " rendered through isHidden");
+  }
+  // Page 2 repeats nothing page 1 shows (owner request 2026-12-03): the speed limit sign, ACC,
+  // gear, power and torque live on page 1, so their old ids stay retired.
+  for (const id of ["limit", "acc", "gear", "power2", "torque"]) {
+    assert.ok(!ids.includes(id), id + " retired");
+    assert.ok(!more.includes('show("' + id + '")'), id + " not rendered on page 2");
   }
   const gauges = readFileSync(here("../src/views/DriveGauges.jsx"), "utf8");
   for (const id of ["speed", "rpm", "coolant", "trans", "oilp", "volt", "alt", "power", "oilt", "tires", "trip"]) {

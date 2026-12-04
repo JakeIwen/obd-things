@@ -12,7 +12,7 @@ const valueCls = computed(() => "speed-limit__value" + (limit.value.length > 2 ?
 
 /**
  * The cluster's speed limit as a US regulatory sign, between the Speed numeral and the ACC gap
- * readout. Outline only, so night mode stays dark, as on the page-2 Speed limit tile.
+ * readout. Outline only, so night mode stays dark.
  */
 export function SpeedLimitSign() {
   return (

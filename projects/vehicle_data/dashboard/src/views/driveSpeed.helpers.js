@@ -1,7 +1,7 @@
 import { accTileModel } from "../accDisplay.helpers.js";
 import { DASH } from "../format.js";
 
-/** Short status word per ACC state for the Speed tile's gap column (the Sensors tile keeps the long ones). */
+/** Short status word per ACC state for the Speed tile's gap column (accTileModel's sub-line words are longer). */
 const STATUS_WORDS = Object.freeze({
   ready: "ready",
   engaged: "engaged",

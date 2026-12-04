@@ -88,7 +88,7 @@ export default function DriveGauges({ page, onPageChange }) {
         {(show("rpm") || show("power")) && (
           <div class="drive__stack area-rpm">
             {show("rpm") && <Tile name="engine.rpm" label="RPM" sub={rpmSub} showUnit={false} />}
-            {show("power") && <Tile name="engine.crankshaft_power" label="Power" sub={torqueSub} />}
+            {show("power") && <Tile name="engine.crankshaft_power" label="Power" sub={torqueSub} chart />}
           </div>
         )}
         {show("coolant") && <Tile name="engine.coolant_temperature" label="Coolant" area="coolant" band spark />}

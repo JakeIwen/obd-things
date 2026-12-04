@@ -25,18 +25,14 @@ export const DRIVE_TILES = [
   { id: "oilt", label: "Oil temp (VVT)" },
   { id: "tires", label: "Tires" },
   { id: "trip", label: "This drive" },
-  // Page 2 (DriveMore.jsx), in screen order; ids must not collide with page 1.
+  // Page 2 (DriveMore.jsx), in screen order; ids must not collide with page 1. Retired page-2 ids
+  // ("limit", "acc", "gear", "power2", "torque") must not be reused: saved hide lists may hold them.
   ...[
-    ["limit", "Speed limit"],
-    ["acc", "ACC"],
     ["field", "Fuel tank"], // id "field" is kept: saved hide/order entries keep their slot
     ["fuel", "Fuel rate"],
-    ["gear", "Gear"],
     ["radar", "Radar aim"],
     ["turbine", "Turbine"],
     ["output", "Output shaft"],
-    ["power2", "Power"],
-    ["torque", "Torque"],
     ["target", "Target torque"],
     ["odometer", "Odometer"],
     ["intake", "Intake air"],

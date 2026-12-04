@@ -1,9 +1,10 @@
 /**
- * Drive page 2, "Sensors" (design 3.1.1): the cluster's speed limit and ACC set speed, the
- * fuel tank level and range, the estimated fuel rate, the gear estimate, radar aim, transmission shaft speeds,
- * power, torque and target torque, and the odometer. One screen, no
- * scrolling, at 800×1280 portrait and 1280×800 landscape. Loaded lazily the first time page 2
- * is shown; while page 1 is on screen none of this is mounted.
+ * Drive page 2, "Sensors" (design 3.1.1): the fuel tank level and range, the estimated fuel
+ * rate, the odometer, radar aim, transmission shaft speeds with their ratio, target torque,
+ * intake air and A/C high side. Nothing page 1 already shows (speed limit, ACC, gear, power,
+ * torque, instant economy) is repeated here. One screen, no scrolling, at 800×1280 portrait and
+ * 1280×800 landscape. Loaded lazily the first time page 2 is shown; while page 1 is on screen
+ * none of this is mounted.
  *
  * Every changing piece is a module-level computed string bound to a text node or attribute, so
  * the tree renders once and later updates touch only the text that changed.
@@ -12,82 +13,27 @@
 import { computed, useComputed } from "@preact/signals";
 import { Tile } from "../components/Tile.jsx";
 import { TileLabel } from "../components/TileLabel.jsx";
-import { AccDistance } from "../components/AccDistance.jsx";
-import { currentAcc } from "../accDisplay.js";
-import { overspeed } from "../overspeed.js";
-import { accTileModel } from "../accDisplay.helpers.js";
 import { DriveFooter } from "./DriveFooter.jsx";
 import { liveValue, obs, isHidden, dayClock } from "../app/derive.js";
 import * as store from "../store.js";
 import { DASH } from "../format.js";
 import { candidateReadingModel } from "../candidateReading.helpers.js";
-import { fuelRateText, instantText } from "../fuelEconomy.helpers.js";
+import { fuelRateText } from "../fuelEconomy.helpers.js";
 import { FUEL_LEVEL, FUEL_RANGE } from "../fuelLevel.js";
 import { FUEL_FLOOR } from "../fuelFloor.js";
 import { tankTileModel } from "../fuelFloor.helpers.js";
 import {
   RADAR_TILE_AXES,
   radarTileModel,
-  gearText,
   ratioText,
 } from "./driveMore.helpers.js";
 import { PARKED_CHANGE_TITLE, WINDOW_CHANGE_TITLES } from "../radarAim.js";
-import { speedLimitText } from "./driveSpeed.helpers.js";
 
-// Speed limit: the number the cluster's traffic-sign display shows, in a sign outline; `—` when
-// it shows none (the broker publishes nothing for the frame's 0, so the record goes stale).
-const limit = computed(() => speedLimitText(liveValue("vehicle.speed_limit").value));
-const limitOn = computed(() => limit.value !== DASH);
-const limitCls = computed(() => "tile area-d2limit " + (limitOn.value ? "tile--live" : "tile--off") +
-  (overspeed.value ? " tile--overspeed" : ""));
-const limitUnit = computed(() => (limitOn.value ? "mph" : ""));
-
-function LimitTile() {
-  return (
-    <section class={limitCls} aria-label="Speed limit">
-      <TileLabel text="Speed limit" />
-      <div class="drive2-limit">
-        <div class="drive2-limit__sign num">
-          <span class="drive2-limit__value">{limit}</span>
-          <span class="drive2-limit__unit">{limitUnit}</span>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-const acc = computed(() => {
-  const reading = currentAcc.value;
-  return accTileModel(reading.state, reading.setSpeed, reading);
-});
-const accCls = computed(() => "tile area-d2acc tile--" + acc.value.kind);
-const accValue = computed(() => acc.value.value);
-const accUnit = computed(() => acc.value.unit);
-const accSub = computed(() => acc.value.sub);
-const accLabel = computed(() => currentAcc.value.mode === "fixed" ? "Cruise" : "ACC");
-
-function AccTile() {
-  return (
-    <section class={accCls} aria-label={accLabel}>
-      <TileLabel text={accLabel} />
-      <div class="tile__value num">
-        <span>{accValue}</span>
-        <span class="tile__unit">{accUnit}</span>
-        <AccDistance />
-      </div>
-      <div class="tile__sub">{accSub}</div>
-    </section>
-  );
-}
-
-// Fuel rate: read from the record like the gear (candidate quality, so derive.obs would never
-// call it live). The sub-line is the instant economy while moving.
+// Fuel rate: read from the record (candidate quality, so derive.obs would never call it live).
+// No sub-line: the instant economy it used to carry sits under page 1's Speed numeral.
 const fuel = computed(() => fuelRateText(store.metricSignal("engine.fuel_rate").value));
 const fuelCls = computed(() => "tile tile--value area-d2fuel " + (fuel.value === DASH ? "tile--off" : "tile--live"));
 const fuelUnit = computed(() => (fuel.value === DASH ? "" : "gal/h"));
-const fuelSub = computed(() =>
-  instantText(liveValue("vehicle.speed").value, store.metricSignal("engine.fuel_rate").value),
-);
 
 function FuelTile() {
   return (
@@ -97,7 +43,7 @@ function FuelTile() {
         <span>{fuel}</span>
         <span class="tile__unit">{fuelUnit}</span>
       </div>
-      <div class="tile__sub">{fuelSub}</div>
+      <div class="tile__sub"></div>
     </section>
   );
 }
@@ -159,25 +105,10 @@ function CandidateTile({ name, label, area }) {
   );
 }
 
-// Gear estimate: read from the record (its quality is below the driver-qualified set, so
-// derive.obs would never call it live). Shown with "~" and only while current.
-const gear = computed(() => gearText(store.metricSignal("transmission.gear_estimate").value));
-const gearCls = computed(() => "tile tile--large area-d2gear " + (gear.value === DASH ? "tile--off" : "tile--live"));
+// Turbine ÷ output shaft ratio under the Output shaft numeral (page 1's RPM tile carries the gear).
 const ratio = computed(() =>
   ratioText(liveValue("transmission.turbine_speed").value, liveValue("transmission.output_speed").value),
 );
-
-function GearTile() {
-  return (
-    <section class={gearCls} aria-label="Gear">
-      <TileLabel text="Gear" />
-      <div class="tile__value num">
-        <span>{gear}</span>
-      </div>
-      <div class="tile__sub">{ratio}</div>
-    </section>
-  );
-}
 
 // Radar aim: latest angle per axis (current record, else the dated last reading), plus the
 // broker's 1-minute, 5-minute and 30-minute means, the signed change over the current drive and
@@ -266,16 +197,11 @@ export default function DriveMore({ page, onPageChange }) {
   return (
     <>
       <div class="drive2">
-        {show("limit") && <LimitTile />}
-        {show("acc") && <AccTile />}
         {show("field") && <TankTile />}
         {show("fuel") && <FuelTile />}
-        {show("gear") && <GearTile />}
         {show("radar") && <RadarTile />}
         {show("turbine") && <Tile name="transmission.turbine_speed" label="Turbine" area="d2turb" />}
-        {show("output") && <Tile name="transmission.output_speed" label="Output shaft" area="d2out" />}
-        {show("power2") && <Tile name="engine.crankshaft_power" label="Power" area="d2power" spark />}
-        {show("torque") && <Tile name="engine.crankshaft_torque" label="Torque" area="d2torque" />}
+        {show("output") && <Tile name="transmission.output_speed" label="Output shaft" area="d2out" sub={ratio} />}
         {show("target") && <Tile name="engine.target_crankshaft_torque" label="Target torque" area="d2target" />}
         {show("odometer") && <Tile name="vehicle.odometer" label="Odometer" area="d2odo" />}
         {show("intake") && <CandidateTile name="engine.intake_air_temperature" label="Intake air" area="d2iat" />}

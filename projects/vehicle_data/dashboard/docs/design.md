@@ -393,7 +393,7 @@ height, type and rows scale together.
 Rules for Drive tiles:
 
 - The speed limit is a US regulatory sign (`SPEED / LIMIT / 55`, 4:5, outline
-  only so night mode stays dark, as on page 2) centred in the gap between
+  only so night mode stays dark) centred in the gap between
   the numeral's unit and the gap readout (2026-11-01, owner request; it
   replaced the footer's `limit 55 mph` line). `src/views/SpeedLimitSign.jsx`
   and `styles/speed-limit-sign.css` own it. It is sized in em of the hero
@@ -413,7 +413,7 @@ Rules for Drive tiles:
   column is about 80 px wide, so the numeral and the limit sign do not move. All ACC
   information is display-only and cannot cause warnings.
 - A four-bar selected-gap readout sits beside the Speed numeral on page 1
-  and the ACC set-speed numeral on page 2. Bottom-to-top filled bars and a
+  in the ACC column of the same tile. Bottom-to-top filled bars and a
   `Gap 3 / 4` label show the count without relying on colour. It is not
   interactive. Ready/standby keep the current gap in secondary text colour;
   standby speed is explicitly saved. Fixed cruise, off, unknown/stale data
@@ -426,7 +426,7 @@ Rules for Drive tiles:
   pages; static SVG classes/text are signal-bound and have no animations.
 - Speeding (`src/overspeed.helpers.js` rule, `src/overspeed.js` signals and
   background effect, `src/chime.js` Web Audio): above 115 % of a current
-  `vehicle.speed_limit`, Speed (page 1) and Speed limit (page 2) get
+  `vehicle.speed_limit`, Speed (page 1) and the page-1 limit sign get
   `tile--overspeed`, which tints the number, unit and sign `--overspeed` (soft
   red, dimmer at night). After five continuous seconds, one synthesised chime
   plays, whichever view is open; a different limit starts a new episode, and
@@ -474,8 +474,8 @@ Rules for Drive tiles:
 - Only instant economy sits under the Speed numeral, above its footer (no ACC text remains there): `now 19.4 mpg` is live
   speed ÷ live fuel rate at ≥ 5 mph (`99+` from 99 up and during the fuel cut, the line
   renders no text when stopped or when either record is stale; the row keeps its height so the
-  numeral and the ACC column never move). The single instant rule in `src/fuelEconomy.helpers.js` is shared
-  with page 2's Fuel rate sub-line. Its numeral scales with the viewport
+  numeral and the ACC column never move). The instant rule lives in `src/fuelEconomy.helpers.js`
+  (`instantFigure`). Its numeral scales with the viewport
   (`clamp(18px, 11.5vh − 103px, 44px)`, 44 px on the 1,280 px tablet) so it fits above the
   footer at the 1,096 px gate and in landscape; the scrolling phone grid gives Speed its natural
   content height so the hero numeral, economy and ACC column do not overlap. `src/views/SpeedEconomy.jsx` renders it through Tile's `detail` slot with
@@ -486,7 +486,7 @@ Rules for Drive tiles:
 ### 3.1.1 Drive page 2 (Sensors)
 
 Owner request, 2026-09-24. Drive has two pages. Page 1 ("Gauges") is the grid above, with the same
-content. Page 2 ("Sensors") uses the same frame and the same no-scrolling gate.
+content. Page 2 ("Sensors") uses the same frame and the same no-scrolling gate. Page 2 repeats nothing that page 1 shows (owner request, 2026-12-03).
 
 - **Paging.**
   - A two-segment pager (`1 Gauges | 2 Sensors`, 44 px high, each segment ≥ 168 px wide) sits
@@ -500,20 +500,19 @@ content. Page 2 ("Sensors") uses the same frame and the same no-scrolling gate.
   - Only the page on screen is mounted, so page-1 tiles and sparklines unmount on page 2.
     `views/DriveMore.jsx` and `views/DriveGauges.jsx` are lazy chunks, fetched
     the first time their page is shown.
-- **Portrait grid** (3 columns; rows `1fr 1fr 1.2fr 1fr 1fr`; the speed-limit/ACC row was added
-  on 2026-09-27):
+- **Portrait grid** (3 columns; rows `1fr 1.6fr 1fr 1fr`, which `styles/lighting.css` gives minimums of
+  120 / 272 / 120 / 120 px at 641 px and wider, the radar row growing at `1.8fr`):
 
   | row | content |
   |---|---|
-  | 0 | **SPEED LIMIT** (`vehicle.speed_limit` in a sign outline with `MPH` under it; `—` in a dim outline when the cluster shows none) · **ACC** (2 cols: `acc.set_speed` `66 mph`, four-bar gap graphic beside it; sub-line `engaged · vehicle ahead`, `standby · saved speed`, or `engaged · fixed cruise`; fixed mode labels the tile `Cruise`; standby dims only the saved number; `Off` when off; `—` and `ready · no set speed` before SET) |
-  | A | **FUEL TANK** (`fuel.tank_level` as `~49` `%`, the `~` marking candidate quality; sub-line `126 mi to empty` from `fuel.range`; a retained level dims the value and the sub-line ends `(last)`; `—` with no figure; id `field`, which held the Alternator field tile until 2026-11-16) · **FUEL RATE** (`1.2` gal/h from `engine.fuel_rate` while its record is current, else `—`; sub-line `now 20.0 mpg` = speed ÷ rate at ≥ 5 mph, or `coasting, no fuel` at zero) · **GEAR** (`~7` from `transmission.gear_estimate` while its record is current, else `—`; sub-line `ratio 0.70` = turbine ÷ output when the output shaft turns ≥ 100 rpm) |
+  | A | **FUEL TANK** (`fuel.tank_level` as `~49` `%`, the `~` marking candidate quality; sub-line `126 mi to empty` from `fuel.range`; a retained level dims the value and the sub-line ends `(last)`; `—` with no figure; id `field`) · **FUEL RATE** (`1.2` gal/h from `engine.fuel_rate` while its record is current, else `—`; no sub-line) · **ODOMETER** (held value with its time; smaller `--tire` numerals so six digits fit a third of the width) |
   | B | **RADAR AIM** (3 cols): Horizontal and Vertical side by side. Each shows its latest angle (`+0.15°`), under it the physical reading of the elevation sign from `src/radarAim.js` (`aimed high · tilt down`, `aimed low · tilt up`, `level`; blank for azimuth), and then `Δ 1 min` / `Δ 5 min` / `Δ 30 min` (each window's `change`: newest reading minus the oldest; hover tooltips from `WINDOW_CHANGE_TITLES` in `src/radarAim.js`) from `status.radar_alignment` windows `"60"`/`"300"`/`"1800"`, then `Δ drive` (signed change since the first reading of this drive, from the `drive` object, 5-minute gap rule) and `Δ parked` (change across the park before this drive: the first reading after this start-up minus the last reading before the previous shut-down, from the `parked` object; its tooltip says so); a window, drive or parked change (an older broker publishes no window `change`) the broker has not published yet (an older broker, or no earlier reading) reads `—`. The tile label line carries the status note on its right; the tile has no sub-line. |
-  | C | **TURBINE** (rpm) · **OUTPUT SHAFT** (rpm) · **POWER** (hp, sparkline) |
-  | D | **TORQUE** (`engine.crankshaft_torque`, lb-ft) · **TARGET TORQUE** (`engine.target_crankshaft_torque`, lb-ft) · **ODOMETER** (held value with its time; smaller `--tire` numerals so six digits fit a third of the width) |
+  | C | **TURBINE** (rpm) · **OUTPUT SHAFT** (rpm; sub-line `ratio 0.70` = turbine ÷ output when the output shaft turns ≥ 100 rpm) · **TARGET TORQUE** (`engine.target_crankshaft_torque`, lb-ft) |
+  | D | **INTAKE AIR** (`engine.intake_air_temperature`) · **A/C HIGH SIDE** (`hvac.ac_high_side_pressure`, 2 cols; candidate readings, read from their records like the fuel rate) |
 
-- **Landscape** (4 columns × 4 rows): `limit acc acc gear` / `tank fuel power odo` /
-  `radar radar turbine output` / `radar radar torque target`. On a phone (≤ 640 px) it has 2
-  columns (`limit acc` first, fuel last across both) and scrolls, like page 1.
+- **Landscape** (4 columns × 3 equal rows): `tank fuel odo target` / `radar radar turbine output` /
+  `radar radar intake acpress`. On a phone (≤ 640 px) it has 2 columns (`tank fuel` / `radar radar` /
+  `turbine output` / `target odo` / `intake acpress`) and scrolls, like page 1.
 - **Radar aim note** (top right, on the tile label's line, truncating with an ellipsis):
   - live: no note. The ±1° wording was dropped because the repo's findings treat ±1° as an
     inferred reference the raw replies contradict as a cutoff, so the tile does not judge the angle;
@@ -523,9 +522,9 @@ content. Page 2 ("Sensors") uses the same frame and the same no-scrolling gate.
   - The windows come from status-lite (already in `STATUS_LITE_KEYS`), with `status_full` as the
     fallback. No server change was needed.
 - **Data rules.** The gear estimate, the fuel rate and the radar angles are candidate quality, so
-  they are read from the metric record: current means `available && !stale`. The ACC state, mode, distance bars
+  they are read from the metric record: current means `available && !stale`. The ACC column's state, mode, distance bars
   and lead-vehicle flag are `verified` but are strings, a small integer and a boolean, so they are
-  read from their records the same way. The speed limit uses `liveValue`.
+  read from their records the same way.
   `accDisplayModel` requires verified `ccan.broadcast.0x5a0` records, a live
   connection, and exactly matching observation timestamps for the state and
   every companion field, including set speed. This prevents a newly unmapped
@@ -533,14 +532,13 @@ content. Page 2 ("Sensors") uses the same frame and the same no-scrolling gate.
   1–4 and mode adaptive. The broker keeps a value until its 10 s staleness, so the
   state gates everything else: `off` or `ready` hides a set speed, `vehicle ahead` shows only
   while engaged or in override, and nothing beside the state shows without a current state.
-  `vehicle ahead` comes first in the sub-line, which ends in an ellipsis on a narrow tile. The
-  other page-2 tiles use the
+  The Speed tile marks a vehicle ahead with the car icon above the gap bars. The page-2 tiles use the
   normal `Tile` rules (live, held with its time, or `—`). `generator.field_duty` stays in
   `SPARK_METRICS` (minimum span 20 %) for page 1's Alternator field tile (Voltage is its own tile beside it). No new timers were added.
-- **Customisation.** The page-2 tiles are in `DRIVE_TILES` with ids `limit`, `acc`, `field`,
-  `fuel`, `gear`, `radar`, `turbine`, `output`, `power2`, `torque`, `target` and `odometer`, each labelled
-  `… (page 2)`. They
-  hide like page-1 tiles, and a hidden tile leaves its cell empty.
+- **Customisation.** The page-2 tiles are in `DRIVE_TILES` with ids `field`, `fuel`, `radar`,
+  `turbine`, `output`, `target`, `odometer`, `intake` and `acpress`, each labelled `… (page 2)`. They
+  hide like page-1 tiles, and a hidden tile leaves its cell empty. The retired ids `limit`, `acc`,
+  `gear`, `power2` and `torque` must not be reused, because saved hide lists may still hold them.
 - Caveats for these tiles are in `docs/caveats.md` (Drive and engine, Electrical, Radar alignment).
 - The core bundle grew by about 130 B for the two registry entries and the page-1 speed-limit
   sub-line (91,749 B of 92,160 B on 2026-09-27); the tiles themselves live in the lazy chunk.
@@ -1104,8 +1102,7 @@ the [compass contract](../../docs/compass-display.md) for acquisition and retent
 
 ### Fuel tank level (November 15)
 
-Page 2's fuel tile shows `tank ~NN%` on a second sub-line under the instant economy (one line
-clipped both in the third-width tile), so the one-screen layout gains no tile. The metric `fuel.tank_level` is candidate
+Page 2's Fuel tank tile (3.1.1, row A) shows the level as `~NN` `%`. The metric `fuel.tank_level` is candidate
 quality (the `~`), is retained as a dated last reading (`tank ~NN% (last)`), and `fuel_level.json`
 shares its name and 1-100 range with the backend. It also appears in the System catalog as
 "Fuel tank level".
@@ -1118,7 +1115,7 @@ labels it "Distance to empty".
 ### Full chart dialog and tile titles (November 23)
 
 Every Drive tile with a sparkline (`<Tile spark />`: Coolant, Oil temp, Trans oil, Voltage,
-Alternator field, Oil pressure and page 2's Power) opens a large chart when tapped, unless the
+Alternator field, Oil pressure), and page 1's Power through `<Tile chart />`, opens a large chart when tapped, unless the
 view gave the tile its own `onClick`. The tile keeps its resting look (pointer, hover border,
 press dims it). The dialog is `src/dialogs/Chart.jsx`, registered as `chart` in `app/dialogs.js`:
 about 92 vw by 72 vh (capped at 1100 by 760 px) so a backdrop margin stays all round; a tap on
