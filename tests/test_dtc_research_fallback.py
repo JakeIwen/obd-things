@@ -630,9 +630,12 @@ class FallbackThreadTests(FallbackBase):
         with mock.patch.object(dtc_research_fallback.threading, "Thread", FailingOnce):
             run_id = self.start()["run_id"]
             self.assertTrue(wait_for(lambda: failures))
-            self.assertTrue(wait_for(lambda: self.turn(run_id)["state"] != "running" or not self.manager.fallbacks))
+            self.assertTrue(wait_for(lambda: not self.manager.fallbacks))
             self.assertNotIn(run_id, self.manager.fallbacks)  # not left registered with no thread behind it
-        self.assertTrue(wait_for(lambda: self.turn(run_id).get("pending_fallback")))
+        # The follow thread hands the turn back only after the failed start propagates to it, a moment after
+        # the fallback is unregistered; a pass run before that finds no reconciling turn and strands the run.
+        self.assertTrue(wait_for(lambda: self.turn(run_id)["state"] == "reconciling"
+                                 and self.turn(run_id).get("pending_fallback")))
         self.manager.state = "unknown"
         self.assertTrue(Reconciler(self.manager, retry=.05).reconcile_once())  # takes the pending fallback over
         self.assertEqual(self.settle(run_id)["state"], "done")
