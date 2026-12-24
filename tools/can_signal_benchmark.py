@@ -18,6 +18,7 @@ import re
 import sys
 from typing import Sequence
 
+from lib.signal_fields import SignalField, SignalFieldError
 from lib.modules import MODULES
 from tools import can_timeseries_correlate as correlate
 from tools.signal_benchmark_policy import (

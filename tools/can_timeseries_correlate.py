@@ -79,6 +79,8 @@ from lib.signal_search_contract import (
 REPO = Path(__file__).resolve().parents[1]
 TMP_ROOT = REPO / "tmp"
 DEFAULT_MODULE = MODULES["cluster"]
+# Backward-compatible public alias used by existing callers and evidence tests.
+CLUSTER_MODULE = DEFAULT_MODULE
 
 MAX_WIRE_LINE_BYTES = 1 << 20
 MAX_WIRE_STREAM_LINES = 1_500_000

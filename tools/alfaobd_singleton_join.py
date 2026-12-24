@@ -1861,6 +1861,41 @@ def validate_capture_evidence(
     )
 
 
+def validate_capture(
+    capture_dir: Path,
+    *,
+    plan: CampaignPlan,
+    segments: list[SegmentEvidence],
+    maximum_manifest_rows: int,
+    maximum_artifact_bytes: int,
+    maximum_wire_bytes: int,
+    maximum_wire_messages: int,
+    maximum_wire_payload_bytes: int,
+) -> tuple[list[WireMessage], dict[str, object]]:
+    """Backward-compatible validator for one exactly campaign-named capture."""
+    evidence = validate_capture_evidence(
+        CaptureSpec(capture_dir, plan.campaign_id),
+        source_index=0,
+        plan=plan,
+        segments=segments,
+        maximum_manifest_rows=maximum_manifest_rows,
+        maximum_artifact_bytes=maximum_artifact_bytes,
+        maximum_wire_bytes=maximum_wire_bytes,
+        maximum_wire_messages=maximum_wire_messages,
+        byte_budget=[0],
+        frame_budget=[0],
+    )
+    wire_messages = reassemble_wire_frames(
+        evidence.frames,
+        maximum_messages=min(maximum_wire_messages, HARD_MAX_WIRE_MESSAGES),
+        maximum_payload_bytes=min(
+            maximum_wire_payload_bytes,
+            HARD_MAX_WIRE_PAYLOAD_BYTES,
+        ),
+    )
+    return wire_messages, evidence.provenance
+
+
 def load_capture_set(
     path: Path,
     *,

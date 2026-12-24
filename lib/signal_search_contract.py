@@ -112,6 +112,19 @@ class FieldSpec:
             )
         return result
 
+    def sort_key(self) -> tuple[object, ...]:
+        if self.geometry is None:
+            return (0, self.kind, self.offset)
+        return (
+            1,
+            self.kind,
+            self.offset,
+            self.geometry.dbc_start_bit,
+            self.geometry.length_bits,
+            self.geometry.byte_order,
+            self.geometry.signed,
+        )
+
 
 @lru_cache(maxsize=None)
 def legacy_signal_field(spec: FieldSpec) -> SignalField:

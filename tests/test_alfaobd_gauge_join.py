@@ -319,7 +319,7 @@ class JoinTests(unittest.TestCase):
                 address="atsh da10f1",
             )
         )
-        inference = joiner.infer_boundary_identifier(exchanges, section.rows)
+        inference = joiner.infer_boundary_did(exchanges, section.rows)
         self.assertEqual(inference["did"], "ABCD")
         cycles = joiner.build_cycles(exchanges, boundary_did=inference["did"])
         self.assertEqual(len(joiner.build_cycles(exchanges)), 7)
