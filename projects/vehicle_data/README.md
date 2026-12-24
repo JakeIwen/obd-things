@@ -1985,8 +1985,11 @@ recorder's raw C-CAN capture afterwards, in particular the `31 01` and `31 02`
 reply lengths, which the June campaign never recorded.
 
 Deployed 2026-10-10 and 2026-10-11 ([record](../../docs/history/vehicle-data-changelog.md#radar-service-drive-alignment-deployment-2026-10-1011)).
-No listener has the opt-in flag yet, so the route answers
-`radar_service_disabled` and the button is hidden.
+By tracked default, a listener without `--enable-radar-service-alignment` answers
+the route with `radar_service_disabled` and its button is hidden. On the Pi
+(verified 2026-12-24), the LAN listener's `10-lan.conf` drop-in enables the flag
+and allows the added origin `http://vanpi.lan:8765`; the Tailscale listener does
+not have the flag.
 
 The owner asked for a way to run the ACC radar's Service Drive Alignment
 (routine `0x0251`) from the dashboard, without an agent session or SSH. This
