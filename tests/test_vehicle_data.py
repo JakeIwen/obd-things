@@ -2,7 +2,6 @@ import contextlib
 import http.client
 import json
 import pathlib
-import socket
 import struct
 import tempfile
 import threading
@@ -12,7 +11,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest import mock
 
-from lib import canbus, diagnostic_safety
+from lib import canbus
 from lib.netlink_interface_state import interface_state_netlink_or_ip
 from projects.battery import bcan_voltage, ccan_voltage
 from projects.vehicle_data import broker as broker_module

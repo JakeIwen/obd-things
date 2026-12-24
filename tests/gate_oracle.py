@@ -41,7 +41,6 @@ import posixpath
 import re
 import shutil
 import signal
-import stat
 import sys
 import tempfile
 

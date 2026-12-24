@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from projects.vehicle_data import (
-    active_session_gates, drive_dtc_transport, radar_alignment, radar_drive_steps, transmit_permit,
+    active_session_gates, radar_alignment, radar_drive_steps, transmit_permit,
 )
 from tests.drive_dtc_support import CHANNEL
 from tests.radar_service_support import FakeAuthority

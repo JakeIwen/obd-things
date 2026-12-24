@@ -1,6 +1,5 @@
 """The research worker with a scripted fake Claude CLI: admission, turns, policy, memory, sessions."""
 
-import json
 import os
 from pathlib import Path
 import sys

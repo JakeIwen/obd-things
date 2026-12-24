@@ -7,7 +7,7 @@ import struct
 from projects.vehicle_data import ccan_powertrain, drive_dtc_contract as contract
 from projects.vehicle_data import radar_alignment, transmit_permit
 from projects.vehicle_data.drive_dtc_transport import DriveDtcTransport
-from tests.radar_service_support import Clock, FakeAuthority, Sink
+from tests.radar_service_support import Clock, Sink
 
 CHANNEL = 'can7'
 SESSION = 'a' * 32

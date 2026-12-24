@@ -2,17 +2,14 @@
 
 import io
 import threading
-import time
 import unittest
 from unittest import mock
-import uuid
 
 from projects.vehicle_data.api_credits_contract import ADMIN_ROUTES
 from projects.vehicle_data.assistant_common import ChatError
 from projects.vehicle_data import dtc_research_admin
-from projects.vehicle_data.dtc_research_store import Store
-from tests.dtc_research_scripted_worker import complete, credit_leg_then_subscription
-from tests.test_dtc_research_fallback import CODE, FallbackBase, wait_for
+from tests.dtc_research_scripted_worker import complete
+from tests.test_dtc_research_fallback import FallbackBase, wait_for
 from tests.test_dtc_research_manager import Broker
 
 

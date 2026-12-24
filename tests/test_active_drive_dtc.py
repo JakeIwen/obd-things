@@ -13,7 +13,7 @@ from projects.vehicle_data import (
     active_drive, drive_dtc_contract as contract, drive_dtc_steps,
     drive_dtc_transport, drive_dtc_watch, helper_startup_grant, radar_alignment,
 )
-from tests.drive_dtc_support import CHANNEL, SESSION, EMPTY, FIRST, ScriptedModule, WatchFeed, can_frame
+from tests.drive_dtc_support import CHANNEL, SESSION, FIRST, ScriptedModule, WatchFeed, can_frame
 from tests.radar_service_support import Clock, FakeRadar
 from tests.test_active_drive import FakeBackend, snapshot, rpm_observation, speed_observation
 

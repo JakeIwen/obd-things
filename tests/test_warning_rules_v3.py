@@ -22,7 +22,6 @@ from projects.vehicle_data.early_warning import (
     SEVERITIES,
     AbsoluteOilPressureRule,
     AbsoluteRule,
-    CorroborationRule,
     EarlyWarningEvaluator,
     InfrastructureHealthEvaluator,
     TireGroupRule,

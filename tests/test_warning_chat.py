@@ -4,7 +4,6 @@ import http.client
 from pathlib import Path
 import tempfile
 import threading
-import time
 import sys
 import unittest
 from unittest import mock

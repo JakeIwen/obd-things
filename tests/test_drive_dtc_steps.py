@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from projects.vehicle_data import (
-    active_session_gates, vehicle_speed, drive_dtc_contract as contract,
+    active_session_gates, vehicle_speed,
     drive_dtc_steps as steps, drive_dtc_transport, radar_alignment,
     radar_drive_steps, radar_service_alignment, transmit_permit,
 )
