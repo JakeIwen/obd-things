@@ -86,11 +86,8 @@ request and verified passive restoration. The inherited session was not
 identified. The read and cooperative broker handoff are live-validated.
 Production integration is implemented as `engine.oil_life_remaining`, a
 60-second engine-running read with dated parked retention and the existing
-Service-card display. Tests/build passed; dashboard build `2c99f40ec884` and
-the owner-restarted broker are enabled as of October 3 at 01:47:39Z. API and
-passive-state checks passed with no activation-time CAN traffic. The first
-automatic sample awaits the next normal engine-running interval; no parked
-manual value was injected as live. See the vehicle-data README for details.
+Service-card display, enabled since October 3 at 01:47:39Z. No parked manual value
+was injected as live. See the vehicle-data README for details.
 
 The [September 5 drive review](findings/promaster_2022/2026-09-05_drive_inventory_oil_candidates.md)
 found 14 new three-bus intervals with about 3.75 hours per role and zero
@@ -240,8 +237,7 @@ Within the fresh folder, `AlfaOBD_Debug.bin` (2.9 MB) is **100 % 2022 ProMaster*
 status/DTC snapshots include the old 2015 van and cannot be applied wholesale to this vehicle, but
 its 2026-06-22 tail aligns within seconds with the current-van debug trace's BCM configuration write
 and DTC clear. Use only timestamp-correlated entries, and capture a fresh single-module log when a
-label matters. Always run `vin_scan.py` on any new debug bin first. See memory
-`[[alfaobd-debug-bin-other-van]]`.
+label matters. Always run `vin_scan.py` on any new debug bin first.
 
 ## The AlfaOBD debug format
 
@@ -577,7 +573,7 @@ tracked as `van-drive-recorder.service`. Its installed copy matches the tracked
 role-aware unit and is enabled/active as checked on 2026-09-05. New synchronized
 three-role recordings are documented in the September 5 review above. The
 asleep daemon is waiting for the next qualified interval; four later ownership
-interruptions exposed a typed-error propagation defect still awaiting repair.
+interruptions exposed a typed-error propagation defect, since repaired (`3cc8c4f`).
 
 This companion is receive-only: it does not take the channel lock, configure
 or restore the serial-resolved C-CAN channel, control the broker, or transmit.
@@ -1328,7 +1324,7 @@ verify the `/4` rpm scale or authorize public telemetry promotion.
   `10 03` session, `14` ClearDTC. **Correction:** the
   `27`/`2A`/`2B` "commands" an earlier pass reported were **not** SecurityAccess — they were
   Consecutive Frames of the `2E 2023` write (nibble-2 PCI). **No `27` in this session.** With the
-  SGW bypassed (`[[sgw-bypass-always]]`) the successful `2F` actuations are the remote-unlock
+  SGW bypassed the successful `2F` actuations are the remote-unlock
   lead; next is identifying *which* `2F` DID drives the door lock (correlate with what was
   actuated in AlfaOBD) and verifying on 2022 ProMaster via the tap before replaying.
   The installed AlfaOBD 2.4.4.0 APK has now been copied with the owner's authorization and its split

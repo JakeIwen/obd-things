@@ -208,7 +208,7 @@ qualifies the fixed decode for a final telemetry-review step; it does not
 silently enable a warning threshold.
 
 The reviewed autonomous profile in
-[`cluster_drive_log.py`](../../cluster_drive_log.py) polls only physical
+`cluster_drive_log.py` (since deleted) polls only physical
 `22 04FE` and `22 0301` at two total requests per second, sends no session
 change or TesterPresent, records the full bus plus exact TCM wire evidence,
 and restores the interface passive on exit. Despite the legacy filename,

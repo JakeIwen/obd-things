@@ -53,7 +53,7 @@ At every diagnostic fork, **before** going heads-down on bus-level reverse engin
 3. **Mine resources already on disk / in-repo** — docs, scrapes, prior findings.
 
 Hard-won lesson on this project: the decisive clues lived in the **tool/OEM/community ecosystem**, not on
-the wire. Low-level CAN/UDS RE is the *fallback*, not the opener. (See memory `research-first-diagnostics`.)
+the wire. Low-level CAN/UDS RE is the *fallback*, not the opener.
 
 Signal work uses the tiered policy in
 [`docs/can-evidence-tiers.md`](docs/can-evidence-tiers.md): exploratory
