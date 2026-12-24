@@ -76,7 +76,6 @@ from projects.vehicle_data.models import (
     success,
 )
 
-REPO = pathlib.Path(__file__).resolve().parents[2]
 ACTIVE_DRIVE_HELPER = "projects.vehicle_data.active_drive"
 BCAN_AUXILIARY_HELPER = "projects.vehicle_data.bcan_auxiliary"
 MAX_ACTIVE_EVENT_BYTES = 64 * 1024
@@ -1735,15 +1734,6 @@ class TelemetryBroker:
         with self._lock:
             plausibility_error = self._plausibility_error(metric, result)
             if plausibility_error is not None:
-                rejected = failure(
-                    metric=metric,
-                    unit=definition.unit,
-                    reason="implausible_transition",
-                    detail=plausibility_error,
-                    bus=source.bus,
-                    acquisition=source.acquisition_class,
-                    interface_mode="armed_diagnostic",
-                )
                 self._record_data_quality_rejection(
                     metric=metric,
                     source=source.name,

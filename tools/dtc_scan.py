@@ -14,8 +14,6 @@ atomically refresh a cache-only dashboard summary.  Import mode never opens a CA
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
-import hashlib
 import json
 import math
 import os
@@ -25,7 +23,7 @@ import sqlite3
 import sys
 from typing import Any
 
-from lib.dtc import DtcHistory, DtcParseError, scan_from_inventory_report, write_cache
+from lib.dtc import DtcHistory, DtcParseError, write_cache
 from lib.modules import MODULES
 from lib.dtc_reports import load_inventory
 

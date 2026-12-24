@@ -55,7 +55,6 @@ from projects.vehicle_data.api import TelemetryClient
 REPO = Path(__file__).resolve().parents[2]
 
 CYCLE_S = 10
-IGNITION_WINDOW_S = 2.0
 AUTO_POLL_BUDGET_S = 8.0
 DEFAULT_TELEMETRY_SOCKET = "/run/van-telemetry/api.sock"
 TELEMETRY_TIMEOUT_S = 0.25

@@ -92,7 +92,6 @@ STATEMENT_DEADLINE_SECONDS = 10.0
 EXIT_INCOMPLETE = 3
 GROUPS = ("oil", "cooling", "transmission", "charging", "battery", "tires", "system", "custom")
 FAMILY_ORDER = GROUPS + ("other",)
-VEHICLE_FAMILIES = ("oil", "cooling", "transmission", "charging", "battery", "tires", "custom")
 PERSISTENCE_COUNTERS = (
     "opened",
     "updated",
@@ -229,14 +228,6 @@ def _write_json(path: Path, value: object) -> None:
     os.replace(tmp, path)
 
 
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with Path(path).open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def family_of(rule_key: str | None, group: object = None) -> str:
     """Map a rule key (legacy or tiered) to its notification family."""
 
@@ -328,10 +319,6 @@ class ReadOnlySource:
                 self.conn.execute("ROLLBACK")
         finally:
             self.conn.close()
-
-
-def open_readonly(database: str | Path, **kwargs) -> ReadOnlySource:
-    return ReadOnlySource(database, **kwargs)
 
 
 def _common_columns(source: ReadOnlySource, dest: sqlite3.Connection, table: str) -> list[str]:

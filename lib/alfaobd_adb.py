@@ -97,16 +97,6 @@ class WaitResult:
     elapsed_seconds: float
     evidence_prefix: str | None = None
 
-    def require_match(self) -> UiSnapshot:
-        if self.outcome is not WaitOutcome.MATCHED:
-            raise AlfaUiError(
-                f"UI wait ended as {self.outcome.value}: "
-                f"primary={self.snapshot.primary.value}, "
-                f"states={','.join(sorted(state.value for state in self.snapshot.states))}, "
-                f"evidence={self.evidence_prefix or 'none'}"
-            )
-        return self.snapshot
-
 
 class AdbLike(Protocol):
     def dump_ui(self) -> str: ...

@@ -74,9 +74,6 @@ VAN_DTC_REQUEST = bytes.fromhex("19 02 0D")
 KWP_DTC_REQUEST = bytes.fromhex("18 00 FF 00")
 STATE_VERSION = 1
 SCAN_SCHEMA_VERSION = 1
-CACHE_SCHEMA_VERSION = 1
-DB_SCHEMA_KEY = "in_vehicle_scan_schema_version"
-DB_SCHEMA_VERSION = 1
 
 WINDOW_GAP_SECONDS = 60.0
 REQUEST_TIMEOUT_SECONDS = 6.0
@@ -102,11 +99,6 @@ def utc_now() -> str:
 
 def iso_from_epoch(ts: float) -> str:
     text = dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat(timespec="milliseconds")
-    return text.replace("+00:00", "Z")
-
-
-def iso_seconds(ts: float) -> str:
-    text = dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat(timespec="seconds")
     return text.replace("+00:00", "Z")
 
 

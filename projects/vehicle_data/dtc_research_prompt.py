@@ -14,7 +14,7 @@ import os
 import re
 
 from projects.vehicle_data.dtc_research_contract import (
-    SIZES, SUMMARY_MAX, SUMMARY_NOTES, clean_text, encoded_len, truncate_encoded,
+    SIZES, SUMMARY_MAX, SUMMARY_NOTES, clean_text, truncate_encoded,
 )
 
 SYSTEM = """You research one diagnostic trouble code for the owner of one vehicle and write a report he \
@@ -130,7 +130,3 @@ def _bounded_summary(value):
 def parse_answer(text):
     """A follow-up answer, cleaned and bounded: ``(text, truncated)``."""
     return truncate_encoded(clean_text(text or "").strip(), SIZES["answerEncodedBytes"])
-
-
-def context_fits(context):
-    return encoded_len(context) <= SIZES["contextEncodedBytes"]

@@ -203,14 +203,6 @@ class ClaudeStream:
                 "total_cost_usd": number_or_none(result.get("total_cost_usd"))}
 
 
-def claude_session_files(home, session_id):
-    return sorted((Path(home) / ".claude" / "projects").glob(f"*/{session_id}.jsonl"))
-
-
-def session_size(paths):
-    return sum(path.stat().st_size for path in paths if path.exists())
-
-
 # --- Codex (disabled by policy this round) --------------------------------------------------------
 
 def codex_argv(executable, *, workdir, model, effort, log_dir, thread_id=None):

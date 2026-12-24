@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from lib.netdev_instance import NetdevInstance, first_line, ifindex_from_link_reply
+from lib.netdev_instance import NetdevInstance, first_line
 from lib.netdev_instance import present_ifindexes, read_instance
 
 
@@ -79,4 +79,3 @@ def test_inventory_includes_non_can_and_refuses_partial_evidence(sysfs):
 ])
 def test_ifindex_and_flags_come_only_from_the_first_line(text, expected):
     assert first_line(text) == expected
-    assert ifindex_from_link_reply(text) == (expected[0] if expected is not None else None)

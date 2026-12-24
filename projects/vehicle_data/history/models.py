@@ -270,13 +270,3 @@ class _MetricSample:
     source_age_ms: int | None
     reported_stale: int | None
     freshness: str
-
-    @property
-    def scalar(self) -> bool | float | str:
-        if self.value_kind == "boolean":
-            return bool(self.value_bool)
-        if self.value_kind == "number":
-            assert self.value_num is not None
-            return self.value_num
-        assert self.value_text is not None
-        return self.value_text

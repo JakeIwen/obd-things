@@ -202,7 +202,7 @@ class WarningReplayTests(unittest.TestCase):
         manifest = wr.export(self.source, out, days=7, now=NOW)
         self.assertEqual(before, sha256(self.source))
         self.assertIn("mode=ro", manifest["source_uri"])
-        probe = wr.open_readonly(self.source)
+        probe = wr.ReadOnlySource(self.source)
         try:
             with self.assertRaises(sqlite3.OperationalError):
                 probe.conn.execute("INSERT INTO historian_meta(key,value) VALUES('x','y')")

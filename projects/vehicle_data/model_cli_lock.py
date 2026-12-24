@@ -24,10 +24,6 @@ class CliLock:
         self.path = Path(path)
         self._fd = None
 
-    @property
-    def held_here(self):
-        return self._fd is not None
-
     def try_acquire(self):
         """``ACQUIRED``, ``HELD`` (another process has it) or ``MISSING`` (no lock file)."""
         if self._fd is not None:

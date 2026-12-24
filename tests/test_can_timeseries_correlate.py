@@ -1473,7 +1473,7 @@ class EvidenceValidationTests(unittest.TestCase):
                 index,
                 float(index),
                 raw_line_sequence=10 + index,
-                expected_can_id=correlate.CLUSTER_MODULE.rxid,
+                expected_can_id=correlate.DEFAULT_MODULE.rxid,
                 expected_id_bits=29,
                 expected_channel="can0",
                 expected_can_data=b"\x04\x62\x10\x00\x01",

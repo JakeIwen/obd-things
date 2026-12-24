@@ -23,4 +23,3 @@ ENGINE_RUNNING_RPM_ABOVE = CONTRACT["engine_running_rpm_above"]
 ENGINE_RUNNING_RPM_MAX_AGE_SECONDS = CONTRACT["engine_running_rpm_max_age_seconds"]
 ADVICE_GAP_INTERVAL_MULTIPLE = CONTRACT["advice_gap_interval_multiple"]
 FORM_DEFAULTS = CONTRACT["form_defaults"]
-REQUESTS = {key: frozenset(fields) for key, fields in CONTRACT["requests"].items()}

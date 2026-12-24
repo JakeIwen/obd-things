@@ -164,9 +164,6 @@ class DnsProbe:
                 self.last_ok = (finished, self.last["at"])
             self.in_flight_since = None
 
-    def usable(self):
-        return self.view()["ok"]
-
     def view(self):
         with self.lock:
             moment = self.clock()

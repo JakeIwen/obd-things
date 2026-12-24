@@ -115,9 +115,6 @@ class Worker:
         activated, _ = self.activation()
         return research_memory.thresholds(self.policy["memory"], measured=activated)
 
-    def dns_ok(self):
-        return self.dns.usable()
-
     def provider_status(self, provider, rehash=False):
         identity = self.identity.check(provider, rehash=rehash)
         signed_in, reason = False, identity.reason

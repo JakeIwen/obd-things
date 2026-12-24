@@ -3,6 +3,7 @@ import struct
 import unittest
 from itertools import count
 
+from lib import broadcast_signals
 from projects.vehicle_data import ccan_powertrain
 
 
@@ -128,7 +129,7 @@ class DecodeTests(unittest.TestCase):
             0x100, bytes.fromhex("4F B9 F4 3E E0 00 0F CF")
         )
         self.assertEqual(target.metric, "engine.target_crankshaft_torque")
-        self.assertAlmostEqual(target.value, 3.0 * ccan_powertrain.NM_TO_LB_FT)
+        self.assertAlmostEqual(target.value, 3.0 * broadcast_signals.NM_TO_LB_FT)
         self.assertEqual(target.unit, "lb-ft")
 
         speed = ccan_powertrain.decode_frame(
@@ -136,7 +137,7 @@ class DecodeTests(unittest.TestCase):
         )
         self.assertEqual(speed.metric, "vehicle.speed")
         self.assertAlmostEqual(
-            speed.value, 48.0 * ccan_powertrain.KMH_TO_MPH
+            speed.value, 48.0 * broadcast_signals.KMH_TO_MPH
         )
         self.assertEqual(speed.unit, "mph")
 
@@ -188,18 +189,18 @@ class DecodeTests(unittest.TestCase):
             ]
         )
         ticks = count(start=0.0, step=0.1)
-        observations = ccan_powertrain.read_snapshot(
+        observations = ccan_powertrain.read_broadcast_snapshot(
             TEST_CHANNEL,
             timeout=0.5,
             socket_factory=lambda *_args: fake,
             monotonic=lambda: next(ticks),
-        )
+        ).observations
         self.assertEqual(observations, ())
 
     def test_kernel_filters_do_not_use_can_error_flag(self):
         fake = FakeSocket([])
         ticks = count(start=0.0, step=0.1)
-        ccan_powertrain.read_snapshot(
+        ccan_powertrain.read_broadcast_snapshot(
             TEST_CHANNEL,
             timeout=0.5,
             socket_factory=lambda *_args: fake,
@@ -276,12 +277,12 @@ class DecodeTests(unittest.TestCase):
             ]
         )
         ticks = count(start=0.0, step=0.01)
-        observations = ccan_powertrain.read_snapshot(
+        observations = ccan_powertrain.read_broadcast_snapshot(
             TEST_CHANNEL,
             timeout=1.0,
             socket_factory=lambda *_args: fake,
             monotonic=lambda: next(ticks),
-        )
+        ).observations
         by_metric = {item.metric: item for item in observations}
 
         self.assertAlmostEqual(
@@ -295,11 +296,11 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual(by_metric["engine.rpm"].value, 750.0)
         self.assertAlmostEqual(
             by_metric["engine.target_crankshaft_torque"].value,
-            3.0 * ccan_powertrain.NM_TO_LB_FT,
+            3.0 * broadcast_signals.NM_TO_LB_FT,
         )
         self.assertAlmostEqual(
             by_metric["vehicle.speed"].value,
-            48.0 * ccan_powertrain.KMH_TO_MPH,
+            48.0 * broadcast_signals.KMH_TO_MPH,
         )
         self.assertEqual(by_metric["transmission.output_speed"].value, 360.5)
         self.assertAlmostEqual(

@@ -26,12 +26,7 @@ from lib.reports import atomic_json as _atomic_json
 from lib.cli_gates import execution_gate
 from lib import can_operation_state, can_runtime_route, canbus, diagnostic_safety, uds
 from lib.dtc import (
-    STATUS_BITS,
-    decode_status,
-    fca_dtc_name,
-    parse_dtc_records,
     parse_positive_response,
-    parse_snapshot_identifiers,
 )
 from lib.modules import get
 from lib.diagnostic_preflight import prearm_conflict_errors, preflight
@@ -54,6 +49,7 @@ def selected_requests(args):
     if args.include_supported:
         requests.append(SUPPORTED_DTCS_REQUEST)
     return requests
+
 
 def query(sock, label, payload, timeout, accounting=None):
     started = time.monotonic()

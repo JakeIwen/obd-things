@@ -30,7 +30,6 @@ from projects.vehicle_data import ccan_powertrain
 from projects.vehicle_data.can_interfaces import (
     ALL_CAN_ROLES,
     B_CAN_ROLE,
-    CAN_BUS_ROLES,
     C_CAN_ROLE,
     SPARE_ROLE,
     PassiveInterfaceManager,

@@ -43,7 +43,6 @@ import argparse
 import bisect
 import json
 import math
-import os
 import sys
 import time
 from array import array
@@ -60,7 +59,6 @@ BIN = 0.01
 HIST_MAX = 8.0
 NBINS = int(round(HIST_MAX / BIN))
 TOL_STEPS = (0.01, 0.02, 0.03, 0.04, 0.05, 0.07)
-CANDIDATE_TOLS = (0.02, 0.03, 0.04, 0.05)
 
 
 # ----------------------------------------------------------------------------- decode helpers
@@ -434,16 +432,14 @@ def sequence_analysis(leg: Leg, debounce_frames: int = 5, gap_s: float = 2.0):
     unk_start = None
     unk_n = 0
     unk_ratios = []
-    seg_end_t = None
 
     def close_segment(end_t):
-        nonlocal confirmed, seg_start, seg_last, seg_frames, seg_unknown, seg_end_t
+        nonlocal confirmed, seg_start, seg_last, seg_frames, seg_unknown
         if confirmed is not None and seg_start is not None:
             segments.append({
                 "gear": NOMINAL[confirmed][0], "start": seg_start, "end": seg_last,
                 "duration_s": seg_last - seg_start, "frames": seg_frames, "unknown_frames": seg_unknown,
             })
-            seg_end_t = seg_last
         confirmed = None
         seg_start = seg_last = None
         seg_frames = 0
@@ -470,7 +466,6 @@ def sequence_analysis(leg: Leg, debounce_frames: int = 5, gap_s: float = 2.0):
             close_segment(last_qual_t)
             close_unknown(last_qual_t)
             cand = None; cand_n = 0
-            seg_end_t = None
             last_raw_gear = None
         last_qual_t = t
         if g != last_raw_gear and last_raw_gear is not None and g != -1 and last_raw_gear != -1:
@@ -802,7 +797,7 @@ def fmt(v, nd=3):
     return str(v)
 
 
-def leg_markdown(res, H, lookup, is_dev: bool):
+def leg_markdown(res, H, lookup):
     L = []
     L.append(f"### Leg `{res['leg']}`\n")
     L.append(f"- files: {len(res['files'])}; span {fmt(res['span_s'], 1)} s; frames 0x1F7 {res['counts'].get('frames_1F7', 0):,}, "
@@ -891,10 +886,10 @@ def write_results_md(out_dir: Path, args, lookup, clusters, dev_res, dev_H, ind_
     L.append("")
     if dev_res is not None:
         L.append("## Development leg\n")
-        L.append(leg_markdown(dev_res, dev_H, lookup, True))
+        L.append(leg_markdown(dev_res, dev_H, lookup))
     if ind_res is not None:
         L.append("## Independent leg (frozen lookup, no refit)\n")
-        L.append(leg_markdown(ind_res, ind_H, lookup, False))
+        L.append(leg_markdown(ind_res, ind_H, lookup))
         L.append("## Gate\n")
         L.append("```\n" + json.dumps(gate, indent=1, default=str) + "\n```\n")
     L.append(f"## Verdict\n\n{verdict}\n")

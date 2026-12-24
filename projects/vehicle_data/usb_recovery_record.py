@@ -183,14 +183,3 @@ def _prune(boot_id: str, directory: Path) -> None:
     for boot in oldest[:max(0, len(oldest) - (KEEP_BOOTS - 1))]:
         for _, path in paths_by_boot[boot]:
             path.unlink(missing_ok=True)
-
-
-def prune(boot_id: str, *, directory: Path = RECORD_DIR) -> None:
-    _reservation_path(directory, boot_id)
-    try:
-        with _write_lock(directory):
-            _prune(boot_id, directory)
-            _sync_directory(directory)
-    except FileNotFoundError:
-        if directory.exists():
-            raise

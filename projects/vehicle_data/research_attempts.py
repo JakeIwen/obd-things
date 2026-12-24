@@ -19,7 +19,6 @@ from projects.vehicle_data.dtc_research_contract import WORKER
 
 TOMBSTONES_KEPT = WORKER["tombstonesKept"]
 OUTCOMES_KEPT = WORKER["outcomesKept"]
-KINDS = ("turn", "discovery", "maintenance", "fenced")
 
 
 class Refused(Exception):
@@ -60,7 +59,6 @@ class AttemptTable:
         self.lock = threading.RLock()
         self.current = None
         self.tombstones = OrderedDict()
-        self.maintenance_deadline = None
 
     def admit(self, attempt_id, kind, expected_instance, run_id=None, check=None):
         """Take the slot for a new attempt, or raise ``Refused``. ``check()`` runs inside the lock

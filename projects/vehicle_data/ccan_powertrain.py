@@ -91,9 +91,6 @@ FILTER_IDS = (
     IGNITION_ON_ID,
 ) + INTAKE_AC_IDS + DISPLAY_FRAME_IDS
 ACTIVE_FILTER_IDS = FILTER_IDS + (SYSTEM_VOLTAGE_ID,)
-KPA_TO_PSI = 0.14503773773020923
-KMH_TO_MPH = 0.621371192237334
-NM_TO_LB_FT = 0.7375621492772656
 TRANSMISSION_TEMPERATURE_MAX_DELTA_C = 10.0
 TRANSMISSION_TEMPERATURE_DELTA_WINDOW_SECONDS = 1.0
 TRANSMISSION_TEMPERATURE_METRIC = "transmission.oil_temperature"
@@ -903,19 +900,3 @@ def read_broadcast_snapshot(
         monotonic=monotonic,
         display_wait=display_wait,
     )
-
-
-def read_snapshot(
-    channel: str,
-    *,
-    timeout: float = 0.5,
-    socket_factory: Callable[..., socket.socket] = socket.socket,
-    monotonic: Callable[[], float] = time.monotonic,
-) -> tuple[PassiveObservation, ...]:
-    """Compatibility wrapper for the normal listen-only snapshot."""
-    return read_broadcast_snapshot(
-        channel,
-        timeout=timeout,
-        socket_factory=socket_factory,
-        monotonic=monotonic,
-    ).observations

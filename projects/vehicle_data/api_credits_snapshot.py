@@ -34,7 +34,6 @@ FIELDS = {"version", "fetched_at", "promo_balance_usd", "grants", "partial", "di
 GRANT_FIELDS = {"balance_usd", "expiration"}
 PARTIAL_NOTE = " · purchased credit present; other grants not counted"
 FUTURE_SKEW_SECONDS = 300
-MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 _EXPIRES = dict(GRANTS)  # label -> expiry instant, the verified table
 
 

@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -38,7 +37,6 @@ import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 from typing import Callable, Iterable
 import xml.etree.ElementTree as ET

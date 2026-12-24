@@ -19,7 +19,7 @@ from projects.vehicle_data import cli_process, research_cli
 from projects.vehicle_data.api_credits import (
     PRE_INIT_RESULT, CreditEnd, UsageTally, classify_credit_failure, scrub,
 )
-from projects.vehicle_data.api_credits_contract import API_CREDITS, PROTOCOL, SUBSCRIPTION
+from projects.vehicle_data.api_credits_contract import API_CREDITS, PROTOCOL
 from projects.vehicle_data.api_credits_ledger import LedgerError
 from projects.vehicle_data.dtc_research_contract import SIZES, TIMEOUTS, truncate_encoded
 from projects.vehicle_data.research_credits import SUBSCRIPTION_PLAN

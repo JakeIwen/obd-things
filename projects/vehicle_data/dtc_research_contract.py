@@ -17,8 +17,6 @@ CONTRACT = json.loads((Path(__file__).with_name("dtc_research.json")).read_text(
 
 ROUTES = CONTRACT["routes"]
 STATES = CONTRACT["states"]
-TURN_STATES = CONTRACT["turnStates"]
-MODES = CONTRACT["modes"]
 SUMMARY_NOTES = CONTRACT["summaryNotes"]
 CONTINUE_MODES = CONTRACT["continueModes"]
 PHASES = CONTRACT["phases"]

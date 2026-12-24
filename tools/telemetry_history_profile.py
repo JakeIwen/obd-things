@@ -15,7 +15,7 @@ import argparse
 from contextlib import ExitStack, closing, contextmanager
 import cProfile
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime
 import hashlib
 import io
 import json

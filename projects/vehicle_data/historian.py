@@ -16,16 +16,7 @@ rollup-first maintenance preserves compact history before pruning them.
 
 from __future__ import annotations
 
-import hashlib
-import json
-import math
 import sqlite3
-import statistics
-import threading
-from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Mapping, Sequence
 
 from lib.timeutil import finite_number as _finite_number
 

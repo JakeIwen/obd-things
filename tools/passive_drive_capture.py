@@ -17,12 +17,8 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-from contextlib import contextmanager
 import dataclasses
 import datetime as dt
-import errno
-import fcntl
-import hashlib
 import json
 import math
 import os
@@ -31,11 +27,9 @@ import re
 import selectors
 import shutil
 import signal
-import subprocess
 import sys
-import tempfile
 import time
-from typing import Callable, Iterable, Sequence
+from typing import Sequence
 
 from lib import can_runtime_route
 from lib.modules import MODULES

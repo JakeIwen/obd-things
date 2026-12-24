@@ -1294,24 +1294,6 @@ class TelemetryInsights:
         from projects.vehicle_data.health_summary import health_overview
         return health_overview(summary)
 
-    def acknowledge_episode(
-        self,
-        episode_id: int,
-        *,
-        note: str | None = None,
-    ) -> dict[str, object]:
-        """Backend-only acknowledgement; no web route is exposed here."""
-
-        return self.historian.acknowledge_advisory_episode(
-            episode_id,
-            note=note,
-        )
-
-    def dispatch_notifications(self) -> dict[str, object]:
-        """Explicit dispatcher hook; disabled by default in every deployment."""
-
-        return self.notification_dispatcher.dispatch()
-
     def dtc_response(self) -> dict[str, object]:
         """Saved parked, van and optional drive reads, never diagnostic I/O.
 

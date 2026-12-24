@@ -79,8 +79,6 @@ from lib.signal_search_contract import (
 REPO = Path(__file__).resolve().parents[1]
 TMP_ROOT = REPO / "tmp"
 DEFAULT_MODULE = MODULES["cluster"]
-# Backward-compatible public alias used by existing callers and evidence tests.
-CLUSTER_MODULE = DEFAULT_MODULE
 
 MAX_WIRE_LINE_BYTES = 1 << 20
 MAX_WIRE_STREAM_LINES = 1_500_000
@@ -3183,7 +3181,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         }[args.bit_search_signedness]
         if len(set(args.bit_search_id)) != len(args.bit_search_id):
             raise CorrelateError("bit-search IDs must not contain duplicates")
-        module = MODULES[args.module]
 
         def module_selector(
             selector: StreamFieldSelector,

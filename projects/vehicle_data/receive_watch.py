@@ -21,7 +21,6 @@ from lib.vehicle_can_roles import B_CAN_ROLE, CAN_CH_ROLE, C_CAN_ROLE
 
 WATCHED_ROLES = (C_CAN_ROLE, B_CAN_ROLE)
 REFERENCE_ROLE = CAN_CH_ROLE
-RECEIVE_SILENT_REASON = "receive_silent"
 
 
 class ReceiveSilenceWatch:

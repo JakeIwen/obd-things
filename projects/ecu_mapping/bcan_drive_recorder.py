@@ -391,9 +391,6 @@ def run_daemon(
                 observer_handle = acquire_observer(CHANNEL)
                 if isinstance(observer_handle, can_runtime_route.PassiveBusOwnership):
                     CHANNEL = observer_handle.route.channel
-                    lock_capability = observer_handle.channel_lock
-                else:
-                    lock_capability = observer_handle
             except (
                 diagnostic_safety.ChannelLockError,
                 can_runtime_route.RuntimeRouteError,

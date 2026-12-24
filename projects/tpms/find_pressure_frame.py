@@ -10,7 +10,6 @@ t_b = datetime.datetime.strptime(B, fmt).timestamp()
 W = ["FL", "FR", "RR", "RL"]
 
 truth = {}
-tt = None
 rows = [r for r in csv.DictReader(open("tmp/tpms/tpms_drive_log.csv"))]
 tg = []
 cols = {w: [] for w in W}
@@ -34,6 +33,7 @@ for ln in open(SNIFF, errors="ignore"):
     if t_a <= t <= t_b:
         frames[int(m.group(2), 16)].append((t, bytes.fromhex(m.group(3))))
 
+
 def corr_to_wheels(st, sv):
     """interpolate slice (st,sv) onto logger grid, return {wheel:r}."""
     xi = np.interp(tg, st, sv)
@@ -45,6 +45,7 @@ def corr_to_wheels(st, sv):
         r = np.corrcoef(xi, y)[0, 1]
         out[w] = r
     return out
+
 
 results = []
 for cid, fl in frames.items():

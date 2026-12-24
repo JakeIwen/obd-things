@@ -471,20 +471,6 @@ def infer_boundary_identifier(
     }
 
 
-def infer_boundary_did(
-    exchanges: Iterable[DiagnosticExchange],
-    rows: list[GaugeRow],
-    *,
-    tolerance_ms: int = 50,
-) -> dict[str, object]:
-    """Backward-compatible entry point for dual-namespace boundary inference."""
-    return infer_boundary_identifier(
-        exchanges,
-        rows,
-        tolerance_ms=tolerance_ms,
-    )
-
-
 def build_cycles(
     exchanges: Iterable[DiagnosticExchange],
     max_run_gap_ms: int = 5000,

@@ -18,7 +18,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-NO_INDEX = 0xFFFFFFFF
 FIELD_OPCODES = {
     0x52: "iget",
     0x53: "iget-wide",

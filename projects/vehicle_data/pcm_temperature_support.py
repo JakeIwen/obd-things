@@ -25,7 +25,6 @@ from tools.ecu_discover import prearm_conflict_errors
 from tools.passive_drive_capture import atomic_write_json
 
 REPO = Path(__file__).resolve().parents[2]
-CHECK_DIDS = profiles.TEMPERATURE_DIDS
 CHECK_PROFILES = profiles.CHECK_PROFILES
 TIMEOUT_SECONDS = 0.75
 decode_reply = profiles.decode_reply

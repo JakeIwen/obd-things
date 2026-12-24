@@ -12,7 +12,6 @@ from projects.vehicle_data.active_session_gates import RUNNING_RPM
 
 CONTRACT = json.loads(Path(__file__).with_name("fuel_floor.json").read_text())
 API_PATH = CONTRACT["path"]
-STATUS_KEY = CONTRACT["status_key"]
 FILE_NAME = CONTRACT["file_name"]
 # Gallons of engine.fuel_rate fuel per van-gauge point, measured over the 40 -> 10 % band
 # with the cluster factor at the reference value; a later factor change leaves points unchanged.

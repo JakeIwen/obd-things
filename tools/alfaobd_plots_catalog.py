@@ -32,7 +32,6 @@ from typing import Callable, Iterable
 from lib import can_runtime_route, diagnostic_safety
 from lib.modules import MODULES
 from lib.alfaobd_common import (
-    CATALOG_HASH_DOMAIN,
     CatalogPlan,
     DialogPage,
     CatalogInventory,

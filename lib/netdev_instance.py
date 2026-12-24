@@ -81,8 +81,3 @@ def first_line(text: str) -> tuple[int, frozenset[str] | None] | None:
     if match is None:
         return index, None
     return index, frozenset(match[1].split(",")) if match[1] else frozenset()
-
-
-def ifindex_from_link_reply(text: str) -> int | None:
-    header = first_line(text)
-    return header[0] if header is not None else None
