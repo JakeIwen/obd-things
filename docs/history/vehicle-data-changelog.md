@@ -238,8 +238,8 @@ last-readings storage with no error, recovered VVT oil temperature and radar
 history are displayed, and the LAN web listener advertises passive voltage
 acquisition enabled. This agent did not perform the restart or any CAN work.
 
-DTC browser arm-token removal (requested September 20, commit `9dd6c67`): no DTC
-scan was run while implementing the change.
+Removal of the DTC browser's arm-token requirement (September 20, commit
+`84d95f3`): no DTC scan was run while implementing the change.
 
 Pre-drive investigation, 2026-09-06: an
 [offline reproduction](../../projects/ecu_mapping/findings/promaster_2022/2026-09-06_broker_topology_refresh_diagnosis.md)
