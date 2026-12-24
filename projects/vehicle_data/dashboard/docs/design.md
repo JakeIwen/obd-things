@@ -199,7 +199,7 @@ History and System view models live in `src/views/history.helpers.js` and
 original API for existing consumers and the unchanged Node regressions.
 
 Warning structure/headings live in `src/warningContext.js`; the always-loaded
-`derive.warningContext` (also exported as `warningModel`) contains only the
+`derive.warningContext` contains only the
 structural fields needed by bands, badges and the alert strip. Full card prose,
 system notes and delivery fields are provided by the shared lazy
 `src/app/warningCards.js` computed used by Health and Parked. The structural
@@ -258,7 +258,7 @@ opens a network or CAN connection. `TRACE_JSON` is optional; keep it under
   - `app/derive.js`: shared computeds. It provides:
     - `obs`, `liveValue`, `band` and `tileModel(name, {decimals})` (all primitives or
       reference-stable);
-    - `engineRunning`, `voltageMode` and `warningModel`, `metricAlertColour`;
+    - `engineRunning`, `voltageMode` and `warningContext`, `metricAlertColour`;
     - the top bar's `vehicleHead`, `vehicleTail` and `alertStrip`, plus `healthBadge`;
     - `minuteClock`, `activeView` and `evaluateAutoView`;
     - the customisation helpers `isHidden` and `orderedIds`;
