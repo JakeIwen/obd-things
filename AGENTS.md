@@ -27,8 +27,8 @@ when that file is absent.
 5. For UDS addressing, use `lib/modules.py` as the executable source of truth. DID namespaces are
    per ECU; keep them in the relevant project map and never merge them into a global DID list.
 6. Read `docs/agent-context.md` when planning diagnostics, operating live services, handling AlfaOBD
-   data, or working outside a single well-documented project. It preserves the cross-project constraints
-   and environment facts migrated from Claude's external memory store.
+   data, or working outside a single well-documented project. It holds the cross-project constraints
+   and environment facts.
 
 For remaining dashboard mappings and live ACC settings, the September 22
 [mapping assessment](projects/radar/findings/2026-09-22_acc_and_dashboard_mapping_outlook.md)
@@ -58,8 +58,7 @@ command, and preserve every worker-side state, identity and restoration gate.
 The repository has exactly one telemetry dashboard: the Preact app in
 `projects/vehicle_data/dashboard/` (built into the gitignored `dist/`), served on port 8765 by
 `projects/vehicle_data/web_v2.py` in `van-telemetry-web.service` (LAN via a machine-local drop-in)
-and `van-telemetry-web-tailscale.service` (Tailscale, guarded DTC jobs). The former static frontend
-(`projects/vehicle_data/static/`) and the temporary parallel "v2" units were removed on 2026-09-27.
+and `van-telemetry-web-tailscale.service` (Tailscale, guarded DTC jobs).
 The units (including the machine-local LAN drop-in) and the broker's drive helpers
 (`drive_helper_launch.py`) run the vehicle_data programs as modules (`python3 -m
 projects.vehicle_data.web_v2`), so module names must stay. `web.py` is `web_v2`'s base
@@ -241,7 +240,7 @@ deployments. See the vehicle-data README and the September 22 gear/oil-life
 finding for validation, test and deployment evidence; do not inject the
 manual 82% support-check result as a new live observation.
 
-## Code layout after the 2026-09/10 refactor
+## Code layout
 
 Offline fuel-consumption catalog research lives in
 `projects/ecu_mapping/fuel_catalog.py` (`fuel-catalog-leads` compute task).
@@ -304,8 +303,7 @@ destination aliases in the fuel and lighting research CLIs.
 oil-life, barometric-pressure and injector support plans/decoders; `pcm_temperature_support.py`
 retains the guarded parked CLI and all CAN ownership/restoration effects.
 
-Zero-behaviour refactor waves (audit items #1–#8; deployed and validated on four drives) moved
-code without changing behaviour. Old import paths remain as shims, so existing imports keep working.
+Old import paths remain as shims, so existing imports keep working.
 
 - `projects/vehicle_data/historian.py` → facade over `history/`; `early_warning.py` → shim over
   `warning_engine/`; `api.py` → shim over `api_server.py`/`api_client.py`; broker status and
@@ -370,26 +368,10 @@ code without changing behaviour. Old import paths remain as shims, so existing i
     tools exit 2.
   - The `alfaobd_controller` subcommands `observe`/`wait` and the campaign/catalog `audit`
     subcommands are ungated.
-- Deployment status and open follow-ups:
-  - O1 (`0c93cd2`) removed the stale "locally armed" descriptions from the
-    Tailscale web unit and `van-dtc-batch.path`. On 2026-10-05, read-only Pi checks
-    confirmed installed files byte-identical to master and `NeedDaemonReload=no`.
-  - O2 (`21523ec`) was deployed parked/asleep on 2026-10-05; broker instance
-    `2026-10-05T12:10:03.822520Z`. Bounded GET workers leave every POST on the
-    serving/main thread. Fable's cross-family review approved deployment.
-    Matching wake-assisted battery reads reduced maximum in-command status
-    latency from 7,821.107 ms to 20.590 ms; both sent exactly 75 B-CAN frames,
-    no C/CH TX, and all status reads returned 200. Restart itself added no TX.
-    All relevant units were active with zero restarts; final journals were clean
-    and all three vehicle roles were healthy/listen-only with static counters.
-    Retain the recorder's 20 s idle timeout and `voltage_mon` running skip:
-    eight occupied POST slots can still starve GET admission, and GIL contention
-    has not been isolated over a drive. The first natural drives (2026-10-07,
-    trips 77-80, 96-236 snapshots each) recorded normally with clean journals
-    apart from the known LAN `ConnectionResetError`. Rollback target if ever
-    needed: `0c93cd2` via `python3 -m projects.vehicle_data.restart_broker`
-    (parked and asleep). Raw latency evidence stays on the Pi in
-    `tmp/vehicle_data/o2-concurrency/`.
+- Retain the recorder's 20 s idle timeout and `voltage_mon` running skip after O2 (bounded GET
+  workers, `21523ec`): eight occupied POST slots can still starve GET admission, and GIL contention
+  has not been isolated over a drive. O1/O2 deployment evidence, measurements and the rollback
+  target are in the [changelog](docs/history/vehicle-data-changelog.md#o1-and-o2-deployment-records-2026-10-0507).
 
 ## MacBook-managed `~/scripts` tree
 
@@ -859,7 +841,6 @@ adding a competing summary elsewhere.
 
 ## Claude transition notes
 
-The former repository instruction file was `CLAUDE.md`; it now points here so there is one canonical
-set of agent rules. Claude's `.claude/settings.local.json` contains historical local permission entries,
+`CLAUDE.md` points here so there is one canonical set of agent rules. Claude's `.claude/settings.local.json` contains historical local permission entries,
 not project knowledge or authorization for Codex. Do not interpret those entries as permission to run
 vehicle-affecting commands.

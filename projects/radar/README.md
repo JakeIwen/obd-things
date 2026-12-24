@@ -101,7 +101,8 @@ the existing telemetry decoder needs no correction. That finding includes
 the byte table, video/CAN timing limits and regression fixture. Actual lead
 range and relative speed remain unmapped. Unlike the historical
 viewer, it does not change diagnostic session or send TesterPresent. See the
-vehicle-data README's radar deployment section and the DID map for provenance.
+[radar deployment record](../../docs/history/vehicle-data-changelog.md#radar-alignment-dashboard-deployment-2026-09-16-2026-09-20)
+and the DID map for provenance.
 
 `radar_acc_live.py` is the only maintained radar-specific executable. Direct
 mode is dry-run by default. Its gated live mode uses the shared scoped route
