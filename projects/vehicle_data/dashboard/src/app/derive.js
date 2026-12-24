@@ -70,8 +70,6 @@ export const engineRunning = computed(() => {
 
 /** Warning state needed by always-loaded bands, badges and top-bar alerts. */
 export const warningContext = computed(() => buildWarningContext(store.summary.health.value));
-// Compatibility for pure consumers that inspect the structural warning list.
-export const warningModel = warningContext;
 
 /** Open vehicle warnings per metric name → 'red' | 'amber'. */
 export const metricAlertColour = computed(() => {

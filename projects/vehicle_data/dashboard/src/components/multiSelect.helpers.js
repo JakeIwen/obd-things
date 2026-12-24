@@ -17,11 +17,6 @@ export function toggleKey(selected, key, options) {
   return keys.length === options.length ? [] : keys;
 }
 
-/** Every option's key. */
-export function allKeys(options) {
-  return options.map((o) => o.key);
-}
-
 /** The selection that means "no filter" (all modules, including ones that appear later). */
 export function clearKeys() {
   return [];

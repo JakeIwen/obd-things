@@ -311,7 +311,7 @@ function mountPage() {
   writes["tab|badge"] = tabBadge;
   for (const k of [
     "engineRunning", "voltageMode", "alertStrip", "vehicleHead", "vehicleTail",
-    "metricAlertColour", "warningModel", "healthBadge",
+    "metricAlertColour", "warningContext", "healthBadge",
   ]) {
     evals["derive|" + k] = evaluations(derive[k]);
   }

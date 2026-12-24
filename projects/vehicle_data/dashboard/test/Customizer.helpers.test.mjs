@@ -14,6 +14,7 @@ function base(extra = {}) {
 }
 
 const ids = (rows) => rows.map((row) => row.id);
+const visibleIds = (view, cards, settings) => ids(H.orderedCards(view, cards, settings).filter((row) => !row.hidden));
 
 test("viewTitle names known views and falls back for unknown ones", () => {
   assert.equal(H.viewTitle("drive"), "Customise Drive");
@@ -51,12 +52,7 @@ test("orderedCards tolerates missing or malformed settings", () => {
 test("orderedCards keeps views separate", () => {
   const settings = base({ order: { health: ["service", "battery"] }, hidden: { health: ["tires"] } });
   assert.deepEqual(ids(H.orderedCards("parked", CARDS, settings)), ["battery", "tires", "trip", "service"]);
-  assert.deepEqual(H.visibleIds("health", CARDS, settings), ["service", "battery", "trip"]);
-});
-
-test("visibleIds removes hidden cards and keeps order", () => {
-  const settings = base({ order: { parked: ["trip", "battery"] }, hidden: { parked: ["battery"] } });
-  assert.deepEqual(H.visibleIds("parked", CARDS, settings), ["trip", "tires", "service"]);
+  assert.deepEqual(visibleIds("health", CARDS, settings), ["service", "battery", "trip"]);
 });
 
 test("toggleHidden hides, shows and toggles without mutating the input", () => {
@@ -89,14 +85,6 @@ test("toggleHidden works from empty or missing settings", () => {
   assert.deepEqual(H.toggleHidden("drive", { hidden: null }, "rpm").hidden, { drive: ["rpm"] });
 });
 
-test("showAll clears only the view's hidden list", () => {
-  const settings = base({ hidden: { parked: ["tires", "trip"], drive: ["rpm"] }, order: { parked: ["trip"] } });
-  const next = H.showAll("parked", settings);
-  assert.deepEqual(next.hidden, { drive: ["rpm"] });
-  assert.deepEqual(next.order, { parked: ["trip"] });
-  assert.equal(H.showAll("health", settings), settings);
-});
-
 test("move swaps with the neighbour and stores the full order", () => {
   const settings = base();
   const down = H.move("parked", CARDS, settings, "battery", 1);
@@ -112,7 +100,7 @@ test("move skips over hidden cards so they keep their slot", () => {
   const settings = base({ hidden: { parked: ["tires", "trip"] } });
   const next = H.move("parked", CARDS, settings, "battery", 1);
   assert.deepEqual(next.order.parked, ["service", "tires", "trip", "battery"]);
-  assert.deepEqual(H.visibleIds("parked", CARDS, next), ["service", "battery"]);
+  assert.deepEqual(visibleIds("parked", CARDS, next), ["service", "battery"]);
   assert.deepEqual(next.hidden, settings.hidden);
 });
 
@@ -213,11 +201,11 @@ test("a hide → move → show sequence restores the card where it was", () => {
   let settings = base();
   settings = H.toggleHidden("parked", settings, "tires", true);
   settings = H.move("parked", CARDS, settings, "battery", 1); // jumps over hidden tires
-  assert.deepEqual(H.visibleIds("parked", CARDS, settings), ["trip", "battery", "service"]);
+  assert.deepEqual(visibleIds("parked", CARDS, settings), ["trip", "battery", "service"]);
   settings = H.toggleHidden("parked", settings, "tires", false);
-  assert.deepEqual(H.visibleIds("parked", CARDS, settings), ["trip", "tires", "battery", "service"]);
+  assert.deepEqual(visibleIds("parked", CARDS, settings), ["trip", "tires", "battery", "service"]);
   settings = H.reset("parked", settings);
-  assert.deepEqual(H.visibleIds("parked", CARDS, settings), ["battery", "tires", "trip", "service"]);
+  assert.deepEqual(visibleIds("parked", CARDS, settings), ["battery", "tires", "trip", "service"]);
   assert.equal(H.isCustomised("parked", CARDS, settings), false);
 });
 

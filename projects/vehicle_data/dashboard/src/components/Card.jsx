@@ -58,11 +58,6 @@ export function Row({ tone = "", main, side, onClick }) {
   );
 }
 
-/** Section heading inside a view. */
-export function SectionTitle({ children }) {
-  return <h3 class="section-title">{children}</h3>;
-}
-
 /** Empty-state line. */
 export function Empty({ children }) {
   return <p class="empty">{children}</p>;

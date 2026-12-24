@@ -104,11 +104,6 @@ export function orderedCards(view, cards, settings) {
   return out;
 }
 
-/** Ids of the cards the view should render, in order (hidden cards removed). */
-export function visibleIds(view, cards, settings) {
-  return orderedCards(view, cards, settings).filter((row) => !row.hidden).map((row) => row.id);
-}
-
 function withList(settings, key, view, list) {
   const base = settings && typeof settings === "object" && !Array.isArray(settings) ? settings : {};
   const current = base[key] && typeof base[key] === "object" && !Array.isArray(base[key]) ? base[key] : {};
@@ -141,12 +136,6 @@ export function toggleHidden(view, settings, id, hidden) {
   if (wantHidden === isHidden) return settings;
   const next = wantHidden ? [...current, id] : current.filter((other) => other !== id);
   return withList(settings, "hidden", view, next);
-}
-
-/** Show every card of the view (clears `hidden[view]`); order is kept. */
-export function showAll(view, settings) {
-  if (!listFor(settings, "hidden", view).length) return settings;
-  return withList(settings, "hidden", view, []);
 }
 
 /**

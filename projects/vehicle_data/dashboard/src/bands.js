@@ -187,17 +187,6 @@ export function tireBand(value, opts) {
   return { state: state, delta: delta, label: label, floor: floor, lo: lo, hi: hi };
 }
 
-/**
- * Band state string for one wheel; thin wrapper over `tireBand` for the
- * tires card.
- * @param {number|null} value current pressure (psi)
- * @param {{coldBaseline?: number|null, isFront?: boolean, pairDeltaExcess?: number|null}} opts
- * @returns {'normal'|'neutral'|'amber'|'red'}
- */
-export function tireBandState(value, opts) {
-  return tireBand(value, opts).state;
-}
-
 function coolantBand(name, value, span) {
   const L = LIMITS.coolant;
   let state = "neutral";
@@ -380,21 +369,4 @@ export function evaluateBand(name, value, ctx) {
     default:
       return emit(name, "none", null, null, span.min, span.max, null);
   }
-}
-
-/**
- * Whether a metric has a coloured band at all (false for rpm, speed, power,
- * torque, generator duty and unknown names).
- * @param {string} name
- * @returns {boolean}
- */
-export function hasBand(name) {
-  return (
-    name === "engine.coolant_temperature" ||
-    name === "transmission.oil_temperature" ||
-    name === "engine.vvt_oil_temperature" ||
-    name === "engine.oil_pressure" ||
-    name === "battery.voltage" ||
-    isTire(name)
-  );
 }

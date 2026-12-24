@@ -346,7 +346,7 @@ test("a slow-leak notice (tier 2, state warning) never reaches the top bar or a 
   ];
   health.episodes = { active: [], recent: [], notification_outbox: {} };
   store.applySummary({ ...clone(SUMMARY), health }, clk.mono);
-  const cards = derive.warningModel.value.warnings;
+  const cards = derive.warningContext.value.warnings;
   assert.ok(cards.some((c) => c.rule === "tire_pressure_rr_slow_leak" && c.tier === "notice"), "the notice is listed on Health");
   assert.equal(derive.alertStrip.value, null, "no top-bar alert for a notice");
   assert.equal(derive.metricAlertColour.value.get("tire.pressure.rr"), undefined, "the RR numeral stays uncoloured");
@@ -377,7 +377,7 @@ test("a confirmed pair-asymmetry warning shows the axle title in the top bar, no
   ];
   health.episodes = { active: [], recent: [], notification_outbox: {} };
   store.applySummary({ ...clone(SUMMARY), health }, clk.mono);
-  const card = derive.warningModel.value.warnings.find((c) => c.rule === "tire_pressure_pair_asymmetry");
+  const card = derive.warningContext.value.warnings.find((c) => c.rule === "tire_pressure_pair_asymmetry");
   assert.equal(card.title, "Rear tires uneven");
   assert.equal(derive.alertStrip.value.text, "Rear tires uneven");
   assert.equal(derive.alertStrip.value.tier, "warning");

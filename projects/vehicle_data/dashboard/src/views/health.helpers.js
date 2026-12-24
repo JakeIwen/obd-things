@@ -512,13 +512,6 @@ function countRange(group) {
   return low === group.total ? fmtInt(low) : fmtInt(low) + "–" + fmtInt(group.total);
 }
 
-function sumCounts(counts) {
-  let total = 0;
-  const keys = Object.keys(counts);
-  for (let i = 0; i < keys.length; i += 1) total += num(counts[keys[i]]) || 0;
-  return total;
-}
-
 // ---------------------------------------------------------------------------
 // the van's own health check (docs/caveats.md "The van's own health check")
 

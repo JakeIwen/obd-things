@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  allKeys, chipsOf, clearKeys, initialActive, listboxKeyAction, moveActive, startsGroup, toggleKey, triggerText, validKeys,
+  chipsOf, clearKeys, initialActive, listboxKeyAction, moveActive, startsGroup, toggleKey, triggerText, validKeys,
 } from "../src/components/multiSelect.helpers.js";
 
 const OPTIONS = [
@@ -18,7 +18,6 @@ test("toggling adds and removes a key and keeps option order", () => {
 });
 
 test("All and Clear", () => {
-  assert.deepEqual(allKeys(OPTIONS), ["a", "b", "c"]);
   assert.deepEqual(clearKeys(), []);
   assert.deepEqual(validKeys(["c", "x", "a"], OPTIONS), ["a", "c"]);
 });

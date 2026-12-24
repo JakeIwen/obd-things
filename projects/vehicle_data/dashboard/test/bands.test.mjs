@@ -7,9 +7,7 @@ import {
   BAND_STATES,
   evaluateBand,
   tireBand,
-  tireBandState,
   oilPressureFloor,
-  hasBand,
   isFrontTire,
   isTire,
 } from "../src/bands.js";
@@ -20,6 +18,8 @@ const PARKED = { rpm: null, coolant: null, running: false };
 function state(name, value, ctx) {
   return evaluateBand(name, value, ctx).state;
 }
+
+const tireBandState = (value, opts) => tireBand(value, opts).state;
 
 test("BAND_SPANS match design section 5", () => {
   assert.deepEqual(BAND_SPANS["engine.coolant_temperature"], { min: 60, max: 240 });
@@ -52,11 +52,7 @@ test("no-band metrics are 'none' regardless of value", () => {
     assert.equal(state(name, 0), "none", name);
     assert.equal(state(name, 99999), "none", name);
     assert.equal(state(name, null), "none", name);
-    assert.equal(hasBand(name), false, name);
   }
-  assert.equal(hasBand("engine.coolant_temperature"), true);
-  assert.equal(hasBand("tire.pressure.rr"), true);
-  assert.equal(hasBand("no.such.metric"), false);
 });
 
 test("coolant: warm-up neutral, 160-220 normal (hot-idle plateau), amber to 230, red at 230, critical at 240", () => {
