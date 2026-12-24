@@ -30,12 +30,17 @@ from tools.signal_benchmark_policy import (
     SPLITS,
     BenchmarkError,
     _CASE_ID,
+    _EXACT_STREAM,
     _HEX_SHA256,
     _array,
+    _candidate_geometry,
+    _evaluate_operational_proxy,
     _expected_geometry,
+    _finite_number,
     _object,
     _validate_case_search,
     _validate_operational_proxy_expectation,
+    _validate_search_config,
     evaluate_case,
 )
 
