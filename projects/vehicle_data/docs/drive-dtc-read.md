@@ -329,6 +329,8 @@ pure oracle). Other parts of this work do act with the flag off:
 
 Activation needs the code review approved and a parked deploy of the merged code first.
 
+Steps 1–3 are the original activation procedure, completed in `0b20684` (2026-12-13).
+
 1. Merge with the flag off; the harvester recognizes the requests from its next run.
 2. `s restart_broker` (parked) to load the new broker, flag off; status hashes unchanged.
 3. Activation: add `--enable-drive-dtc-reads` to `ExecStart` in the tracked

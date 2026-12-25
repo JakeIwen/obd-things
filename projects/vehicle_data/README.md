@@ -1085,7 +1085,7 @@ adding another fixed profile and exact decoder; candidate names do not create
 a diagnostic proxy.
 
 The coordinated helper also preserves the already reviewed TPMS pressure path.
-Those are the only other CAN frames it can construct:
+Its four TPMS request frames are:
 
 ```text
 18DAC7F1#032231D000000000
