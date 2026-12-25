@@ -52,11 +52,14 @@ class FakeWatch:
     def snapshot(self):
         now = self.clock.now if self.stopped_at is None else self.stopped_at
         seen = [t for t in self.testers if t <= now]
+        classified = self.start_at + pause.CLASSIFY_OBSERVED_SECONDS
         observed = self.alive or self.stopped_at is not None
         return Evidence(alive=self.alive, observing=self.alive, segment_start=self.segment_at,
                         heartbeat=now if observed else None,
                         tester_frames=len(seen),
                         first_tester_observed=(seen[0] - self.start_at) if seen else None,
+                        first_tester_at=seen[0] if seen else None,
+                        classify_observed_at=classified if observed and now >= classified else None,
                         last_tester=seen[-1] if seen else None,
                         stopped_segment_start=self.segment_at if self.stopped_at else None)
 

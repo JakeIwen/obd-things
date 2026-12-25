@@ -102,7 +102,9 @@ class Evidence:
 
     ``closed_seconds`` sums finished observation segments; the open segment
     runs from ``segment_start`` to the last ``heartbeat``. ``first_tester_observed``
-    is the observed total when the first tester frame arrived. ``stopped_segment_start`` is set only in the final
+    is the observed total when the first tester frame arrived, ``first_tester_at``
+    its time, and ``classify_observed_at`` the time the total reached
+    ``classify_observed_seconds``. ``stopped_segment_start`` is set only in the final
     evidence of a watch that observed up to its requested stop (``heartbeat`` is then
     the stop); any other end of observation leaves it None.
     """
@@ -114,6 +116,8 @@ class Evidence:
     closed_seconds: float = 0.0
     tester_frames: int = 0
     first_tester_observed: float | None = None
+    first_tester_at: float | None = None
+    classify_observed_at: float | None = None
     last_tester: float | None = None
     stopped_segment_start: float | None = None
 
@@ -189,11 +193,19 @@ def observed_seconds(evidence: Evidence) -> float:
 
 
 def classify(ended_at: float, evidence: Evidence, now: float) -> PauseState | Outcome | None:
-    """PAUSED, NOT_SCAN_TOOL or UNOBSERVED once decided; None while still checking."""
+    """PAUSED, NOT_SCAN_TOOL or UNOBSERVED once decided; None while still checking.
+
+    The deadline is judged by when the evidence arose, not by when the collector
+    reads it: evidence from before it counts late, evidence from after it never.
+    """
+    def in_time(at: float | None) -> bool:
+        return at is not None and at - ended_at <= CLASSIFY_DEADLINE_SECONDS
+
     first = evidence.first_tester_observed
-    if first is not None and first < CLASSIFY_OBSERVED_SECONDS:
+    if (first is not None and first < CLASSIFY_OBSERVED_SECONDS
+            and in_time(evidence.first_tester_at)):
         return PauseState.PAUSED
-    if observed_seconds(evidence) >= CLASSIFY_OBSERVED_SECONDS:
+    if in_time(evidence.classify_observed_at):
         return Outcome.NOT_SCAN_TOOL
     if now - ended_at >= CLASSIFY_DEADLINE_SECONDS:
         return Outcome.UNOBSERVED

@@ -22,10 +22,13 @@ CLEAN_END = pause.ActiveEnd(
 def observing(start, now, *, testers=(), closed=0.0):
     """Evidence of one continuous segment from ``start`` to ``now`` with these tester times."""
     low, high = bisect_left(testers, start), bisect_right(testers, now)  # testers are sorted
+    classified = start + pause.CLASSIFY_OBSERVED_SECONDS - closed
     return Evidence(
         alive=True, observing=True, segment_start=start, heartbeat=now,
         closed_seconds=closed, tester_frames=high - low,
         first_tester_observed=(closed + testers[low] - start) if high > low else None,
+        first_tester_at=testers[low] if high > low else None,
+        classify_observed_at=classified if now >= classified else None,
         last_tester=testers[high - 1] if high > low else None,
     )
 
@@ -121,8 +124,19 @@ def test_classify_counts_observed_time_across_gaps_and_gives_up_at_the_deadline(
     assert pause.classify(0.0, observing(40.0, 45.0, closed=5.0), 45.0) is Outcome.UNOBSERVED
     # A tester frame seen in an earlier segment, inside the window, is still a pause.
     early = replace(observing(30.0, 45.0, closed=10.0), first_tester_observed=6.0,
-                    tester_frames=1, last_tester=12.0)
+                    first_tester_at=12.0, tester_frames=1, last_tester=12.0)
     assert pause.classify(0.0, early, 45.0) is PauseState.PAUSED
+
+
+def test_the_classification_deadline_is_elapsed_time_whenever_the_collector_reads():
+    # An inhibit kept the watch from observing until 45 s; the frame at 45.2 s is too late.
+    late = observing(45.0, 45.5, testers=[45.2])
+    assert late.first_tester_observed < pause.CLASSIFY_OBSERVED_SECONDS
+    assert pause.classify(0.0, late, 45.5) is Outcome.UNOBSERVED
+    assert pause.classify(0.0, observing(31.0, 46.5), 46.5) is Outcome.UNOBSERVED  # 15 s at 46 s
+    # Evidence from before the deadline counts when the collector reads it late.
+    assert pause.classify(0.0, observing(40.0, 50.0, testers=[44.8]), 50.0) is PauseState.PAUSED
+    assert pause.classify(0.0, observing(29.0, 50.0), 50.0) is Outcome.NOT_SCAN_TOOL
 
 
 def test_quiet_runs_from_the_later_of_segment_start_and_last_tester():

@@ -40,6 +40,8 @@ class WatchEvidence:
         self._closed = 0.0
         self._frames = 0
         self._first_observed = None
+        self._first_at = None
+        self._classify_at = None
         self._last_tester = None
         self._stopped_start = None
 
@@ -51,6 +53,9 @@ class WatchEvidence:
             self._close_segment()
             self._observing, self._segment_start = True, now
         self._heartbeat = now
+        missing = pause.CLASSIFY_OBSERVED_SECONDS - self._closed
+        if self._classify_at is None and now - self._segment_start >= missing:
+            self._classify_at = self._segment_start + missing
 
     def _close_segment(self):
         if self._observing and self._segment_start is not None and self._heartbeat is not None:
@@ -80,6 +85,7 @@ class WatchEvidence:
                 open_part = (now - self._segment_start
                              if self._observing and self._segment_start is not None else 0.0)
                 self._first_observed = self._closed + max(0.0, open_part)
+                self._first_at = now
             self._last_tester = now
 
     def gap(self, now: float) -> None:
@@ -104,6 +110,7 @@ class WatchEvidence:
                 alive=alive, observing=self._observing, segment_start=self._segment_start,
                 heartbeat=self._heartbeat, closed_seconds=self._closed,
                 tester_frames=self._frames, first_tester_observed=self._first_observed,
+                first_tester_at=self._first_at, classify_observed_at=self._classify_at,
                 last_tester=self._last_tester, stopped_segment_start=self._stopped_start,
             )
 

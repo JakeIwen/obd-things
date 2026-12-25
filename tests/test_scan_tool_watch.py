@@ -336,6 +336,21 @@ def test_no_snapshot_reads_a_tester_frame_as_quiet():
     assert seen and all(pause.quiet_seconds(snap, 60.0) < pause.QUIET_SECONDS for snap in seen)
 
 
+def test_the_time_the_observation_was_enough_is_kept_across_gaps():
+    evidence = WatchEvidence()
+    evidence.begin(0.0)
+    for second in range(1, 11):
+        evidence.heartbeat(float(second))
+    evidence.gap(10.0)
+    evidence.begin(30.0)
+    for second in range(31, 41):
+        evidence.heartbeat(second + 0.25)
+    snap = evidence.snapshot(alive=True)
+    assert snap.classify_observed_at == 35.0 and snap.first_tester_at is None
+    evidence.foreign(40.5)
+    assert evidence.snapshot(alive=True).first_tester_at == 40.5
+
+
 def test_stop_releases_within_the_timeout():
     sockets_ready = threading.Event()
     # Each receive waits 10 ms of real time, as a quiet bus would up to the timeout.
