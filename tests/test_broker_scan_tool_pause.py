@@ -141,6 +141,15 @@ class PauseCase(unittest.TestCase):
         self.assertEqual(self.control.status()["state"], "paused")
         return broker
 
+    def lose_engine(self, broker, cycles=6, seconds=1.0):
+        """Cycles with no RPM evidence at all, past the five that end an ordinary block."""
+        for streak in range(1, cycles + 1):
+            broker._passive_engine_evidence = "unknown"
+            broker._passive_unknown_evidence_streak = streak
+            self.cycle(broker, seconds)
+        broker._passive_engine_evidence = "running"
+        broker._passive_unknown_evidence_streak = 0
+
     def stop_engine(self, broker):
         broker._passive_engine_evidence = "stopped"
         broker._passive_stop_evidence_streak = 2
@@ -247,6 +256,92 @@ class ScanToolPauseBrokerTests(PauseCase):
         self.assertTrue(self.watches[-1].stopped)
         self.assertEqual(self.control.status()["last_outcome"], "engine_stopped")
         self.assertIsNone(broker._active_drive_blocked_reason)
+
+    def test_an_engine_stop_ends_the_run_that_follows_a_loss_of_evidence(self):
+        broker = self.paused(self.broker(MALFORMED))
+        self.lose_engine(broker)
+        broker._passive_engine_evidence = "stopped"
+        broker._passive_stop_evidence_streak = 1
+        self.cycle(broker)  # one stopped sample is not yet a stop
+        self.assertEqual(self.control.status()["state"], "paused")
+        self.stop_engine(broker)
+        self.assertEqual(self.control.status()["state"], "none")
+        self.assertIsNone(broker._active_drive_blocked_reason)
+        self.assertIsNone(broker._auxiliary_drive_blocked_reason)
+
+    def test_losing_rpm_evidence_with_a_tester_present_relaunches_nothing(self):
+        broker = self.broker(MALFORMED)
+        self.cycle(broker)
+        self.add_tester_request()
+        self.cycle(broker)
+        self.cycle(broker, 61.0)  # one resume used; the helper fails again
+        self.assertEqual((self.active.calls, self.control.status()["resumes"]), (2, 1))
+        self.add_tester_request()
+        self.cycle(broker)
+        blocks = (broker._active_drive_blocked_reason, broker._auxiliary_drive_blocked_reason)
+        for _ in range(3):
+            self.add_tester_request()
+            self.lose_engine(broker, seconds=10.0)
+            self.cycle(broker, 0.0)  # running again
+            self.add_tester_request()
+            self.cycle(broker)
+        self.assertEqual((self.active.calls, self.auxiliary.calls), (2, 2))
+        status = self.control.status()
+        self.assertEqual((status["state"], status["resumes"]), ("paused", 1))
+        self.assertEqual((broker._active_drive_blocked_reason,
+                          broker._auxiliary_drive_blocked_reason), blocks)
+        self.assertTrue(self.watches[-1].alive)
+
+    def test_losing_rpm_evidence_with_the_tester_gone_still_needs_the_quiet_period(self):
+        broker = self.paused(self.broker())
+        self.lose_engine(broker, cycles=6, seconds=1.0)
+        self.cycle(broker)
+        self.assertEqual(self.active.calls, 1)
+        self.cycle(broker, 50.0)
+        self.assertEqual(self.active.calls, 1)
+        self.cycle(broker, 5.0)
+        self.assertEqual((self.active.calls, self.auxiliary.calls), (2, 2))
+        self.assertEqual(self.control.status()["resumes"], 1)
+
+    def test_losing_rpm_evidence_during_the_check_does_not_end_it(self):
+        broker = self.broker()
+        self.cycle(broker)
+        self.lose_engine(broker)
+        self.assertEqual(self.control.status()["state"], "checking")
+        self.assertEqual(broker._active_drive_blocked_reason, "malformed_response")
+        self.cycle(broker, 15.0)
+        self.assertEqual(self.control.status()["last_outcome"], "not_scan_tool")
+        self.assertEqual(self.active.calls, 1)
+
+    def test_with_no_pause_a_loss_of_evidence_clears_the_ordinary_blocks(self):
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                broker = self.broker(enabled=enabled)
+                self.cycle(broker)
+                self.cycle(broker, 15.0)  # with the flag on: no scan tool, today's block
+                self.assertEqual(broker._active_drive_blocked_reason, "malformed_response")
+                self.lose_engine(broker, cycles=4)
+                self.assertEqual(broker._active_drive_blocked_reason, "malformed_response")
+                self.lose_engine(broker, cycles=5)
+                self.assertIsNone(broker._active_drive_blocked_reason)
+                self.assertIsNone(broker._auxiliary_drive_blocked_reason)
+                self.cycle(broker)
+                self.assertEqual((self.active.calls, self.auxiliary.calls), (2, 2))
+
+    def test_a_parked_surviving_pause_looks_idle_and_passive(self):
+        """What the parked restart preflight, a wake and the engine-off capture read."""
+        broker = self.paused(self.broker())
+        self.lose_engine(broker)
+        broker._passive_engine_evidence = "unknown"
+        broker._passive_unknown_evidence_streak = 7
+        self.cycle(broker)
+        status = broker.status_response()
+        for helper in ("active_drive", "auxiliary_drive"):
+            self.assertEqual((status[helper]["state"], status[helper]["interface_mode"],
+                              status[helper].get("helper_pid")), ("idle", "listen_only", None))
+        self.assertIsNone(status["current_owner"])
+        self.assertTrue(broker._engine_off_helpers_are_passive())
+        self.assertEqual(status["active_drive"][pause.STATUS_KEY]["state"], "paused")
 
     def test_a_tester_that_reconnects_during_a_hold_is_seen(self):
         broker = self.paused(self.broker())

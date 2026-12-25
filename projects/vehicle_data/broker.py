@@ -3247,13 +3247,18 @@ class TelemetryBroker:
 
     def _clear_engine_run_blocks(self) -> None:
         """Lift both helpers' relaunch blocks once passive evidence ends the running epoch."""
-        epoch_ended = (
+        stop_observed = (
             self._passive_engine_evidence == "stopped"
             and self._passive_stop_evidence_streak >= 2
-        ) or (
+        )
+        epoch_ended = stop_observed or (
             self._passive_engine_evidence == "unknown"
             and self._passive_unknown_evidence_streak >= 5
         )
+        control = self.scan_tool_pause
+        if epoch_ended and control is not None and not control.end_engine_run(
+                stop_observed=stop_observed):
+            return  # an active pause keeps both blocks until a stop is seen
         if (
             self._active_drive_blocked_reason is not None
             and epoch_ended
@@ -3263,8 +3268,6 @@ class TelemetryBroker:
         if self._auxiliary_drive_blocked_reason is not None and epoch_ended:
             self._auxiliary_drive_blocked_reason = None
             self._auxiliary_drive_blocked_detail = None
-        if epoch_ended and self.scan_tool_pause is not None:
-            self.scan_tool_pause.end_engine_run()
 
     def _show_active_blocked(self) -> None:
         if self._show_scan_tool_pause():

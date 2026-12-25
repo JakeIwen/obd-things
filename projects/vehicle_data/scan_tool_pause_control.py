@@ -278,16 +278,25 @@ class ScanToolPauseControl:
 
     # Engine run ----------------------------------------------------------------
 
-    def end_engine_run(self) -> None:
-        """Passive evidence ended the engine-running epoch: drop any pause and reset the count."""
+    def end_engine_run(self, *, stop_observed: bool) -> bool:
+        """Passive evidence no longer shows this engine run; True when its blocks may go.
+
+        Losing sight of the engine is not a stop: a USB outage or another bus owner
+        does that with the engine running and the tester still talking. So without an
+        observed stop a pause and its watch carry on, and the count is never reset.
+        """
         with self._lock:
             active = self._record.state is not PauseState.NONE
+        if active and not stop_observed:
+            return False
         if active:
             self._finish(Outcome.ENGINE_STOPPED)
         else:
             self._stop_watch()
         with self._lock:
-            self._record.resumes = 0
+            if stop_observed:
+                self._record.resumes = 0
+        return True
 
     def close(self) -> None:
         self._stop_watch()

@@ -153,7 +153,10 @@ def test_cap_of_three_then_limit_reached_without_a_watch():
     assert not control.on_active_end(ENDED, **FACTS)
     assert len(watches) == 3 and control.status()["last_outcome"] == "limit_reached"
     assert journal[-1] == "limit_reached (malformed_response)"
-    control.end_engine_run()
+    assert control.end_engine_run(stop_observed=False)  # no pause: the blocks go, the count stays
+    assert control.status()["resumes"] == 3
+    assert not control.on_active_end(ENDED, **FACTS)
+    assert control.end_engine_run(stop_observed=True)
     assert control.status()["resumes"] == 0
     assert control.on_active_end(ENDED, **FACTS)
 
@@ -190,7 +193,7 @@ def test_watch_that_fails_to_start_or_has_not_ended_refuses():
     control, clock, journal, watches = make()
     assert control.on_active_end(ENDED, **FACTS)
     watches[0].stop_works = False
-    control.end_engine_run()  # its stop timed out; the thread is still alive
+    control.end_engine_run(stop_observed=True)  # its stop timed out; the thread is still alive
     assert not control.on_active_end(ENDED, **FACTS)
     assert len(watches) == 1 and journal[-1] == "ineligible:watch_start_failed (malformed_response)"
 
@@ -310,9 +313,20 @@ def test_engine_stop_during_a_pause_ends_it_and_resets_the_count():
     pause_once(control, clock, watches)
     clock.now += 61.0
     assert not control.resume_ready(running=False)
-    control.end_engine_run()
+    assert control.end_engine_run(stop_observed=True)
     assert watches[0].stopped and control.status()["last_outcome"] == "engine_stopped"
     assert control.status()["state"] == "none"
+
+
+def test_losing_sight_of_the_engine_leaves_a_check_or_a_pause_alone():
+    control, clock, _journal, watches = make()
+    assert control.on_active_end(ENDED, **FACTS)
+    assert not control.end_engine_run(stop_observed=False)
+    assert control.status()["state"] == "checking" and watches[0].alive
+    watches[0].testers.append(clock.now)
+    settle(control, "malformed_response")
+    assert not control.end_engine_run(stop_observed=False)
+    assert control.status()["state"] == "paused" and watches[0].alive
 
 
 def test_latch_reverts_a_pause_and_a_changed_reason_abandons():
