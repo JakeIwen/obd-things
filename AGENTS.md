@@ -536,8 +536,10 @@ hub chain cannot take the CAN adapters' hub down with it; contract, evidence and
 `tests/test_usb2_disk_hub_off.py` runs the watcher against a scratch sysfs tree.
 
 `projects/vehicle_data/van_scan_cache.py` validates the harvested van-scan cache;
-`dtc_cache_validation.py` holds what it shares with the parked-cache validator in
-`insights.py` (`DtcCacheValidationError`, `HEX_BYTE`, `timestamp_or_none`). The
+`dtc_cache_validation.py` holds what it shares with the parked-cache validator,
+`parked_dtc_cache.py` (`DtcCacheValidationError`, `HEX_BYTE`, `timestamp_or_none`).
+`advisory_dispatch.py` holds the notification dispatcher and sink protocol; `insights.py`
+uses both modules and re-exports their names. The
 dashboard's three-source diagnostic-code merge is `dashboard/src/views/dtcSources.helpers.js`.
 
 Custom early warnings (owner request 2026-11-17) are the owner's threshold rules, defined in time

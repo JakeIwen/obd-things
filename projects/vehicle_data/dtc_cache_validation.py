@@ -1,8 +1,8 @@
 """Pieces shared by the saved parked (``dtc-cache.json``) and van (``van-scan-cache.json``) validators.
 
 Both caches are read-only dashboard inputs written by different owners
-(``lib/dtc.py`` and ``van_scan_harvest.py``); their validators live with their
-readers (``insights.py`` and ``van_scan_cache.py``) and raise the same error.
+(``lib/dtc.py`` and ``van_scan_harvest.py``); their validators are
+``parked_dtc_cache.py`` and ``van_scan_cache.py`` and raise the same error.
 """
 
 from datetime import datetime

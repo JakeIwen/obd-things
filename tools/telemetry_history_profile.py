@@ -41,6 +41,7 @@ CLOCK_MODULES = (
     "projects.vehicle_data.history.rollups",
     "projects.vehicle_data.history.advisories",
     "projects.vehicle_data.insights",
+    "projects.vehicle_data.advisory_dispatch",
     "projects.vehicle_data.warning_engine.samples",
 )
 CACHE_FILES = {
