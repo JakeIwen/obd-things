@@ -36,6 +36,10 @@ DU_TIMEOUT_SECONDS = 120.0
 LOOSE_FILES = "loose files"
 
 
+class DeliveryError(RuntimeError):
+    """The alert did not go out; the next run tries again."""
+
+
 def folder_sizes(mount: Path, *, run=subprocess.run) -> dict[str, int]:
     """Allocated bytes of each top-level folder, with files outside any folder as one entry."""
     done = run(
@@ -109,7 +113,7 @@ def check(
     disk_usage: Callable = shutil.disk_usage,
     measure: Callable[[Path], dict[str, int]] = folder_sizes,
 ) -> str | None:
-    """One pass.  Returns the alert text that was sent, or None."""
+    """One pass.  Returns the alert text that was sent, or None if none was due."""
     state = load_state(state_path)
     snapshots = state["snapshots"]
     usage = disk_usage(mount)
@@ -127,7 +131,7 @@ def check(
             sizes = measure(mount)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f"folder sizes unavailable: {exc}", flush=True)
-    message = None
+    message = failure = None
     if alerting:
         why = cause(sizes, snapshots, now) if sizes else "Folder sizes could not be read"
         message = (
@@ -140,14 +144,15 @@ def check(
                 "Free some space; drives stop being recorded at about 3 GB",
             )
             alerted = level
-        except Exception as exc:  # Not stored as sent, so the next run tries again.
-            print(f"alert not delivered: {exc}", flush=True)
-            message = None
+        except Exception as exc:
+            failure = exc
     if snapshot_due and sizes:
         snapshots = [*snapshots, {"at": now.isoformat(), "sizes": sizes}][-SNAPSHOTS_KEPT:]
     new_state = {"alerted_level": alerted, "snapshots": snapshots}
     if new_state != state:
         atomic_json(state_path, new_state)
+    if failure is not None:
+        raise DeliveryError(f"alert not delivered: {failure}") from failure
     return message
 
 
@@ -174,10 +179,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         # The free space would be the SD card's.
         print(f"{args.mount} is not mounted", flush=True)
         return 2
-    sent = check(
-        args.mount, args.recordings, args.state_path, ntfy_notifier(args.ntfy_topic),
-        now=datetime.now(timezone.utc),
-    )
+    try:
+        sent = check(
+            args.mount, args.recordings, args.state_path, ntfy_notifier(args.ntfy_topic),
+            now=datetime.now(timezone.utc),
+        )
+    except DeliveryError as exc:
+        print(exc, flush=True)
+        return 1
     if sent:
         print(sent, flush=True)
     return 0

@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 from unittest import mock
 
@@ -24,8 +25,10 @@ class Disk:
         self.mount = tmp_path / "disk"
         self.root = self.mount / "broker-drive"
         self.repo = tmp_path / "repo"
+        self.history = tmp_path / "history.sqlite3"
         self.root.mkdir(parents=True)
         self.repo.mkdir()
+        self.trips(NOW)
         self.git("init", "-q", "-b", "master")
         (self.repo / ".gitignore").write_text("tmp/\n")
         self.cite("finding.md", "broker-drive-20200101T000000000000")
@@ -41,28 +44,46 @@ class Disk:
         self.git("add", "-A")
         self.git("commit", "-qm", "cite")
 
-    def record(self, start, minutes, harvested=True, buses=BUSES):
-        """One recording with a single chunk per bus.  Returns its name."""
+    def record(self, start, minutes, harvested=True, buses=BUSES, offsets=(0, 0, 0)):
+        """One recording with a single chunk per bus, each starting at its offset in minutes."""
         name = f"broker-drive-{start}000000"
         state = {"version": 1, "campaign": name, "buses": {}, "scans": {}}
-        for bus in BUSES:
+        for bus, offset in zip(BUSES, offsets):
             folder = self.root / name / bus
             folder.mkdir(parents=True)
             if bus not in buses:
                 continue
             chunk = folder / "chunk_000000_full.candump.zst"
             chunk.write_bytes(b"x" * CHUNK_BYTES)
-            (folder / "manifest.jsonl").write_text(json.dumps({
+            first = 1000.0 + 60 * offset
+            entry = json.dumps({
                 "type": "chunk", "complete": True, "sequence": 0,
-                "first_frame_timestamp": 1000.0, "last_frame_timestamp": 1000.0 + 60 * minutes,
-                "streams": {"full": {"complete": True, "path": str(chunk), "compressed_bytes": CHUNK_BYTES}},
-            }) + "\n")
+                "first_frame_timestamp": first, "last_frame_timestamp": first + 60 * minutes,
+                "streams": {"full": {
+                    "complete": True, "path": str(chunk), "compressed_bytes": CHUNK_BYTES, "sha256": "ab",
+                }},
+            })
+            # A repeated entry must not count twice toward the hour.
+            (folder / "manifest.jsonl").write_text(f"{entry}\n{entry}\n")
             if harvested:
-                state["buses"][bus] = {"chunks": {chunk.name: {"error": None}}}
-        path = self.repo / "tmp/vehicle_data/van_scans/state" / f"{name}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(state))
+                receipt = {"error": None, "size": CHUNK_BYTES, "sha256": "ab"}
+                state["buses"][bus] = {"chunks": {chunk.name: receipt}}
+        self.state(name).parent.mkdir(parents=True, exist_ok=True)
+        self.state(name).write_text(json.dumps(state))
         return name
+
+    def state(self, name):
+        return self.repo / "tmp/vehicle_data/van_scans/state" / f"{name}.json"
+
+    def trips(self, *starts):
+        """Replace the trip history that cruise_harvest reads."""
+        with sqlite3.connect(self.history) as db:
+            db.execute("DROP TABLE IF EXISTS trips")
+            db.execute("CREATE TABLE trips(id INTEGER, started_us, ended_us, started_at, ended_at)")
+            for number, start in enumerate(starts):
+                us = int(start.timestamp() * 1e6)
+                db.execute("INSERT INTO trips VALUES(?,?,?,'','')", (number, us, us + 1))
+        db.close()
 
     def names(self):
         return sorted(path.name for path in self.root.iterdir())
@@ -76,7 +97,7 @@ class Disk:
         ):
             return retention.main([
                 "--root", str(self.root), "--require-mount", str(self.mount),
-                "--repo", str(self.repo), *extra,
+                "--repo", str(self.repo), "--history-db", str(self.history), *extra,
             ])
 
 
@@ -177,15 +198,71 @@ def test_failed_citation_search_deletes_nothing(disk, capsys):
     assert disk.names() == names
 
 
-def test_recent_unharvested_and_unreadable_recordings_stay(disk):
-    hour, unread, damaged = month(disk, "203001", 60, 5, 6)
-    disk.record("20300110T120000".replace("10T", "20T"), 5, harvested=False)
-    recent = disk.record((NOW - timedelta(days=29)).strftime("%Y%m%dT%H%M%S"), 5)
-    for name, content in ((unread, '{"version": 1, "buses": {}, "scans": {}}'), (damaged, "{broken")):
-        (disk.repo / f"tmp/vehicle_data/van_scans/state/{name}.json").write_text(content)
-    before = disk.names()
+def test_the_hour_needs_the_buses_at_the_same_time(disk):
+    # 55 minutes on every bus, but only 5 of them shared.
+    staggered = disk.record("20300110T120000", 55, offsets=(0, 50, 25))
+    full = disk.record("20300111T120000", 54)
+    second = disk.record("20300112T120000", 6)
+    disk.run("--apply")
+    assert disk.names() == [full, second]
+    assert staggered not in disk.names()
+
+
+def damage(disk, name, change):
+    state = json.loads(disk.state(name).read_text())
+    change(state)
+    disk.state(name).write_text(json.dumps(state))
+
+
+@pytest.mark.parametrize("change", [
+    lambda state: state["buses"].clear(),
+    lambda state: state.update(campaign="broker-drive-other"),
+    lambda state: state["buses"]["b-can"]["chunks"].update({"chunk_000000_full.candump.zst": {}}),
+    lambda state: state["buses"]["b-can"]["chunks"]["chunk_000000_full.candump.zst"].update(error="bad"),
+    lambda state: state["buses"]["b-can"]["chunks"]["chunk_000000_full.candump.zst"].update(sha256="cd"),
+    lambda state: state["buses"]["b-can"]["chunks"]["chunk_000000_full.candump.zst"].update(size=1),
+])
+def test_a_recording_without_a_matching_harvest_receipt_stays(disk, change):
+    names = month(disk, "203001", 60, 5)
+    damage(disk, names[1], change)
     assert disk.run("--apply") == 1
-    assert disk.names() == before and {hour, recent} <= set(before)
+    assert disk.names() == names
+
+
+@pytest.mark.parametrize("leftover", [
+    "chunk_000001_full.candump.zst.partial", "chunk_000001_full.candump.recovered-1.zst",
+])
+def test_a_recording_with_an_unread_salvage_file_stays(disk, leftover):
+    names = month(disk, "203001", 60, 5)
+    (disk.root / names[1] / "c-can" / leftover).write_bytes(b"x")
+    assert disk.run("--apply") == 1
+    assert disk.names() == names
+
+
+def test_recent_and_unreadable_recordings_stay(disk):
+    names = month(disk, "203001", 60, 5)
+    disk.state(names[1]).write_text("{broken")
+    names.append(disk.record((NOW - timedelta(days=29)).strftime("%Y%m%dT%H%M%S"), 5))
+    assert disk.run("--apply") == 1
+    assert disk.names() == names
+
+
+def test_recordings_of_the_trips_cruise_harvest_still_reads_stay(disk):
+    """A parked van keeps old trips among the latest 20."""
+    hour, old, in_window = month(disk, "203001", 60, 5, 6)
+    disk.trips(datetime(2030, 1, 12, 13, tzinfo=timezone.utc), NOW)
+    disk.run("--apply")
+    assert disk.names() == [hour, in_window]
+    assert old not in disk.names()
+
+
+def test_without_a_readable_trip_history_nothing_is_deleted(disk):
+    names = month(disk, "203001", 60, 5)
+    disk.trips()
+    assert disk.run("--apply") == 2
+    disk.history.unlink()
+    assert disk.run("--apply") == 2
+    assert disk.names() == names
 
 
 def test_kept_recordings_stay_kept_when_the_evidence_changes(disk):
@@ -231,6 +308,10 @@ def test_interrupted_deletion_is_finished_even_below_the_cap(disk):
     assert disk.names() == [f".deleting-{gone}", hour]
     assert disk.run("--apply", cap=10**12) == 0
     assert disk.names() == [hour]
+    # The finished deletion does not claim a copy someone puts back.
+    (disk.root / f".deleting-{gone}").mkdir()
+    assert disk.run("--apply", cap=10**12) == 0
+    assert disk.names() == [f".deleting-{gone}", hour]
 
 
 def test_a_recording_in_use_is_not_deleted(disk):
@@ -249,16 +330,16 @@ def test_unmounted_disk_is_refused(tmp_path, monkeypatch, capsys):
 
 
 def test_real_findings_protect_the_recordings_they_name():
-    try:
-        cited = retention.cited_prefixes(REPO)
-    except retention.RetentionError:
-        pytest.skip("needs the git history, which a compute source snapshot does not carry")
-    # A whole name, a bare timestamp in a table, a pinned range member and a shorthand.
-    for name in (
-        "broker-drive-20261014T180442821084", "broker-drive-20260905T021334472723",
-        "broker-drive-20260915T195413", "broker-drive-20260925T031442208483",
+    if not (REPO / ".git").exists():
+        pytest.skip("needs the git data, which a compute source snapshot does not carry")
+    cited = tuple(retention.cited_prefixes(REPO))
+    # Split, because the search reads this file too.  A whole name, a bare timestamp in a table,
+    # a pinned range member and a shorthand.
+    for day, clock in (
+        ("20261014", "T180442821084"), ("20260905", "T021334472723"),
+        ("20260915", "T195427610749"), ("20260925", "T031442208483"),
     ):
-        assert any(item.startswith(name) for item in cited), name
+        assert f"broker-drive-{day}{clock}".startswith(cited), (day, clock)
 
 
 def test_policy_and_unit():

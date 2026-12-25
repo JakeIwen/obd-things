@@ -68,7 +68,8 @@ def test_levels_repeat_only_after_space_really_returns(watch):
 def test_failed_delivery_is_tried_again(watch):
     watch.look(74)
     watch.notify.side_effect = RuntimeError("ntfy down")
-    assert watch.look(14.5) == 14
+    with pytest.raises(alerts.DeliveryError, match="ntfy down"):
+        watch.look(14.5)
     watch.notify.side_effect = None
     assert watch.look(14.5) == 14
     assert watch.look(14.5) is None

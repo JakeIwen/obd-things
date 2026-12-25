@@ -108,24 +108,24 @@ deletes:
   under `.agent/`. Whole names, bare timestamps and shortened names (`broker-drive-20260925T02*`) count;
   a range does not, so list its members in [recording-retention-pins.md](recording-retention-pins.md);
 - the **monthly hour**: the longest drives of each van-local month, by the time all three buses were
-  recorded, until they reach an hour. Drives stay whole, and a month with less than an hour keeps
+  recorded at once, until they reach an hour. Drives stay whole, and a month with less than an hour keeps
   everything;
-- a recording younger than 30 days, one with a chunk that `van_scan_harvest` has not read, or one it
-  cannot read;
+- a recording younger than 30 days, or from the last 20 trips, which `cruise_harvest` may still read;
+- a recording with a full-stream file for which `van_scan_harvest` has no error-free receipt of the same
+  size and hash, or one whose metadata cannot be read. A power loss leaves a `.partial` file that is never
+  harvested, so those recordings stay (3 of 196 in December 2026); delete one by hand if it is worthless;
 - anything else in that folder, and every manual capture elsewhere.
 
 Protected recordings count toward the cap. `van-recording-retention.timer` runs it hourly. Preview it
 with `python3 -m projects.vehicle_data.recording_retention`; `--preview-cap-gb 10` shows the plan for
 another cap, and only `--apply` deletes. Exit 1 means the cap cannot be met because everything left is
-protected; exit 2 means it refused to act, for example because the citation search failed.
+protected; exit 2 means it refused to act, for example because the citation search or
+the trip history failed.
 
 `broker-drive-retention/` beside the recordings holds `kept.json` (cited recordings and closed months'
 picks, kept from then on even if a citation disappears; remove an entry by hand to release it) and
 `deleted.jsonl`. A recording is renamed to `.deleting-<name>` before its files go, and an interrupted
 deletion is finished by the next run.
-
-`cruise_harvest` needs no check of its own: it only looks at the last 20 trips, and a deletion means that
-more than 30 GB of newer drives, roughly 150 hours, exist.
 
 At 4 GB a month (September to November 2026) the first deletion falls around July 2027. Turn it off with
 `sudo systemctl disable --now van-recording-retention.timer`.
