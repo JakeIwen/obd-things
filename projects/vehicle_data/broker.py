@@ -35,7 +35,7 @@ from projects.vehicle_data.helper_hold import (
     HoldRefusal,
     blocked_reason_after_stop,
 )
-from projects.vehicle_data.helper_hold_control import HelperHoldControl, claimed_run
+from projects.vehicle_data.helper_hold_control import HelperHoldControl, StopWhenAny, claimed_run
 from projects.vehicle_data.helper_startup_grant import (
     READY_EVENT_TYPE,
     StartupGrant,
@@ -3413,9 +3413,10 @@ class TelemetryBroker:
                 with claimed_run(
                     lambda outcome: self._end_helper_run("auxiliary_drive", outcome)
                 ) as finished:
-                    outcome = self.auxiliary_drive_supervisor.run(
-                        self._helper_hold.stop_condition(auxiliary_stop)
-                    )
+                    # The shutdown event too: stop_collector's stop() reaches nothing
+                    # before the supervisor has built its delegate.
+                    outcome = self.auxiliary_drive_supervisor.run(self._helper_hold.stop_condition(
+                        StopWhenAny(auxiliary_stop, self._collector_stop)))
                     teardown = auxiliary_stop.is_set()  # ended by this epoch's teardown
                     try:
                         self.handle_auxiliary_drive_event(outcome)

@@ -394,6 +394,33 @@ class LaunchRaceTests(HoldCase):
         )
 
 
+class CollectorShutdownTests(HoldCase):
+    def test_shutdown_stops_the_bcan_helper_before_the_ccan_epoch_ends(self):
+        """Neither ``stop()`` reaches a delegate yet, so only the stop conditions can."""
+        ended, order = threading.Event(), []
+
+        class SlowToReturn(ScriptedSupervisor):
+            def run(self, stop):
+                final = super().run(stop)
+                order.append(("bcan ended first", ended.wait(WAIT_SECONDS / 2)))
+                return final
+
+        class Ending(ScriptedSupervisor):
+            def run(self, stop):
+                final = super().run(stop)
+                ended.set()
+                return final
+
+        active, auxiliary = SlowToReturn(), Ending()
+        broker = self.broker(NoStopWrapper(active), NoStopWrapper(auxiliary))
+        thread = self.epoch_in_thread(broker)
+        self.assertTrue(active.started.wait(WAIT_SECONDS))
+        self.assertTrue(auxiliary.started.wait(WAIT_SECONDS))
+        broker.stop_collector(timeout=0.1)
+        self.join(thread)
+        self.assertEqual(order, [("bcan ended first", True)])
+
+
 class HoldRefusalTests(HoldCase):
     def test_inexact_bodies_are_refused(self):
         broker = self.broker(ScriptedSupervisor())
