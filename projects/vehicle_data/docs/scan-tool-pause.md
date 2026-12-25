@@ -4,9 +4,10 @@ When another scan tool (AlfaOBD on the Y-splitter, for example) talks to the PCM
 run, the Pi's drive helpers stand down and polling stays off for the rest of the run. With the
 broker flag `--enable-scan-tool-resume` on, the broker recognizes that stand-down as a pause,
 waits until no tester request has been seen for a quiet period, and relaunches both helpers in
-the same engine run, with no broker restart and no engine stop. With the flag off, nothing here
-runs and the behaviour is the drive-long block described in the vehicle-data README ("A scan tool
-on the PCM stands the helper down").
+the same engine run, with no broker restart and no engine stop. The flag is off by default in the
+broker and on in the tracked `van-telemetry.service` unit. With it off, nothing here runs and the
+behaviour is the drive-long block described in the vehicle-data README ("A scan tool on the PCM
+stands the helper down").
 
 Every name and number below is owned by [`scan_tool_pause.json`](../scan_tool_pause.json), which
 the broker and the dashboard both read. Change the JSON, not this page, and update this page to
@@ -165,32 +166,65 @@ failure is mistaken for a scan tool, which the resume limit bounds to three extr
 tool that is connected but silent for 60 s resumes early, costs one helper run and, if it then
 talks to the PCM, one more stand-down.
 
-## Flag, activation and rollback
+## Activation and rollback
 
-The flag `--enable-scan-tool-resume` is off in code and is not in the tracked
-`systemd/van-telemetry.service` unit until activation. Flag off: no control object, no watch
-thread or socket, no status key, behaviour identical to the drive-long block. A broker that does
-not know the flag fails argument parsing, so the unit flag is installed only after the code is
-merged and running.
+The flag `--enable-scan-tool-resume` is off by default in the broker. It is **enabled**: the tracked
+`systemd/van-telemetry.service` unit passes it (owner go-ahead 2026-12-25). With the flag off there
+is no control object, no watch thread or socket and no status key, and the behaviour is the
+drive-long block. A broker that does not know the flag fails argument parsing and does not start, so
+the unit that carries it is installed only once the code that knows it is in the Pi checkout. The
+helpers and the helper/broker event protocol know nothing of the flag, so they need no handshake.
 
-1. Merge the reviewed code with the unit unchanged. The helpers and the helper/broker event
-   protocol are unchanged, so nothing else needs a handshake.
-2. Frontend-only dashboard deploy (allowed at any time). An old dashboard shows
-   "Scan tool connected" through its generic fallback; a new dashboard on an old broker leaves the
-   new entries unused.
-3. Activation: add the flag to `ExecStart` in `systemd/van-telemetry.service`, install the unit as
-   [systemd-install.md](systemd-install.md) says, `sudo systemctl daemon-reload`, then one guarded
-   restart: `s restart_broker` when parked, `s restart_broker --while-running` otherwise.
-4. Live checks: `systemctl show -p ExecStart van-telemetry.service` contains the flag; the journal
-   of that start has `scan-tool resume enabled`; `/v1/status` `active_drive.scan_tool_pause.state`
-   is `none`; all roles are listen-only (parked) or both helpers relaunched (running); no inhibits.
-5. Switch off: remove the flag from the unit, reinstall it, `daemon-reload`, guarded restart.
-   Code rollback: revert the merge commits, guarded restart, frontend deploy. Never start an old
-   broker while the unit still carries the flag. Nothing is written to disk, so there is nothing
-   to clean up.
+Run these on the Pi, from an owner-authorized shell, with the reviewed revision checked out in
+`/home/pi/dev/obd-things`.
 
-After the resume limit, or with the flag off, `s restart_broker --while-running` remains the
-manual way to bring polling back without an engine stop.
+1. Dashboard build, at any time and in either order with the broker (an old page shows "Scan tool
+   connected"; a new page on an old broker leaves the new wording unused):
+
+   ```sh
+   cd /home/pi/dev/obd-things/projects/vehicle_data/dashboard && npm ci && npm run build
+   ```
+
+2. Install the unit. This reloads definitions only; the running broker is unaffected:
+
+   ```sh
+   cd /home/pi/dev/obd-things
+   sudo install -m 0644 projects/vehicle_data/systemd/van-telemetry.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   systemctl show -p ExecStart van-telemetry.service | grep -c -- --enable-scan-tool-resume
+   systemctl show -p KillMode,TimeoutStopUSec van-telemetry.service
+   ```
+
+   Expect `1`, `KillMode=control-group` and `TimeoutStopUSec=40s`.
+
+3. One guarded restart loads the code and the flag together (README "Restarting the broker"):
+
+   ```sh
+   s restart_broker                    # parked and asleep
+   s restart_broker --while-running    # only when the van is on
+   ```
+
+4. Live check:
+
+   ```sh
+   journalctl --no-pager -o cat _SYSTEMD_INVOCATION_ID="$(systemctl show -p InvocationID --value van-telemetry.service)" | grep 'scan-tool'
+   curl -s --unix-socket /run/van-telemetry/api.sock http://broker/v1/status | jq '.active_drive'
+   ls /home/pi/dev/obd-things/tmp/locks/operation-state/ | grep inhibit
+   ```
+
+   Expect `scan-tool resume enabled`; `scan_tool_pause.state` `none` with `resumes` 0; and no
+   inhibit file (the last command prints nothing). Parked, `active_drive` is idle and listen-only; with the engine running, both
+   helpers have relaunched.
+
+To switch it off, remove the flag from the tracked unit, then repeat steps 2 (expect `0`) and 3.
+`scan_tool_pause` is then absent from `/v1/status`.
+
+To roll the code back, switch the flag off first, then revert the commits, restart again as in step
+3 and rebuild the dashboard. Never start an older broker while the installed unit still carries the
+flag. The pause writes nothing to disk, so there is nothing to clean up.
+
+After the resume limit, or with the flag off, `s restart_broker --while-running` is the manual way
+to bring polling back without an engine stop.
 
 ## On-vehicle check
 
@@ -232,5 +266,8 @@ and the dashboard's `test/scanToolPause.test.mjs`.
 
 ## Verification status
 
-Built and suite-green on 2026-11-23. Not yet activated. The on-vehicle AlfaOBD connect and
-disconnect check has not been run.
+- Offline: the whole suite covers the rules, the watch, the control and the broker wiring, and
+  replays the 2026-11-23 session. With the flag off, `tests/broker_pure_oracle.py` output is
+  byte-identical to the broker without this feature.
+- On the vehicle: **not done**. The AlfaOBD connect and disconnect check above has not been run, so
+  no pause or automatic resume has been observed on the van.

@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
+from projects.vehicle_data import broker_cli
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SYSTEMD_DIR = REPO_ROOT / "projects" / "vehicle_data" / "systemd"
@@ -24,6 +25,15 @@ class VehicleDataSystemdTests(unittest.TestCase):
         self.assertIn("van-telemetry-web-tailscale.service", unit)
         self.assertIn("van-dtc-batch.path", unit)
         self.assertIn("WantedBy=multi-user.target", unit)
+
+    def test_broker_accepts_every_flag_in_its_unit(self):
+        # A flag the broker cannot parse keeps the service from starting at all.
+        unit = configparser.ConfigParser(interpolation=None)
+        unit.read(SYSTEMD_DIR / "van-telemetry.service")
+        words = shlex.split(unit["Service"]["ExecStart"])
+        module = words.index("projects.vehicle_data.broker")
+        args = broker_cli.build_parser().parse_args(words[module + 1:])
+        self.assertTrue(args.enable_scan_tool_resume)
 
     def test_broker_stop_leaves_helpers_time_to_restore(self):
         # control-group: every helper gets SIGTERM and the whole stop timeout

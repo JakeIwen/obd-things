@@ -1129,16 +1129,16 @@ before a request, so it reads the first such reply as a malformed answer
 within one poll; the helper ends and the broker reports
 `blocked_until_engine_stop` with reason `malformed_response`
 ("response SingleFrame length 2 is not 5" for a session reply). Polled metrics
-stay missing for that engine run and return at the next engine start;
-broadcast metrics are unaffected. A scan tool that talks only to other modules
+are missing while the helper is down; broadcast metrics are unaffected. A scan tool that talks only to other modules
 does not affect the helper. The owner confirmed this as the wanted behaviour
-(2026-11-23): the Pi should not poll the PCM beside another tester. With the broker
-flag `--enable-scan-tool-resume` on, the broker treats this stand-down as a pause
-and relaunches both helpers by itself, in the same engine run, once no tester
+(2026-11-23): the Pi should not poll the PCM beside another tester. The broker flag
+`--enable-scan-tool-resume` (off by default, passed by the tracked
+`van-telemetry.service`) makes the broker treat this stand-down as a pause
+and relaunch both helpers by itself, in the same engine run, once no tester
 request has been seen for 60 s (at most three times per engine run); the contract,
-numbers, status fields and activation are in
+numbers, status fields, activation and rollback are in
 [docs/scan-tool-pause.md](docs/scan-tool-pause.md). With the flag off, or after
-the cap, restart the broker with `s restart_broker --while-running` (see
+the cap, the helpers stay down until the engine stops; restart the broker with `s restart_broker --while-running` (see
 "Restarting the broker") to bring polling back without an engine stop: the block
 is held in broker memory, so the new broker starts the helpers again, and they
 stand down again within a second if a tester is still on the PCM.

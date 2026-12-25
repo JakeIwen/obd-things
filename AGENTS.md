@@ -678,9 +678,10 @@ contract only when DTC arguments are present); `drive_dtc_budget.py` (the broker
 (validated `drive_reads` block of the DTC response); `dtc_response_fit.py` (keeps that
 response under the transport limit by shedding the drive block, then the van block).
 
-Automatic resume after a scan-tool stand-down (owner request 2026-11-23) is off unless the broker
-flag `--enable-scan-tool-resume` is in the unit (it is added only at the reviewed activation); the
-contract, numbers, activation and rollback are in
+Automatic resume after a scan-tool stand-down (owner request 2026-11-23) is enabled: the broker flag
+`--enable-scan-tool-resume` is off by default, and `projects/vehicle_data/systemd/van-telemetry.service`
+passes it (owner go-ahead 2026-12-25). It has not been checked on the vehicle with a scan tool
+connected. The contract, numbers, activation and rollback are in
 [`projects/vehicle_data/docs/scan-tool-pause.md`](projects/vehicle_data/docs/scan-tool-pause.md).
 Where things live in `projects/vehicle_data/`: `tester_request_filters.py` (the C-CAN tester-request
 kernel filters, shared with `drive_dtc_watch.py`); `scan_tool_pause.py` with `scan_tool_pause.json`
