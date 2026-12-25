@@ -234,7 +234,7 @@ repairs are separate from the retention change. No live cleanup or timer
 activation was included in verification.
 
 Normal drive recordings already write zstd chunks directly to EXFAT, with
-30/25 GiB free-space degradation/stop floors. EXFAT had about 31 GiB free
+free-space floors (now 20/15 GiB; see "Low disk space" in the vehicle-data README). EXFAT had about 31 GiB free
 (94% used), so moving every scratch directory there would trade one space
 problem for another. Agent sandbox mount views can be read-only even when
 the underlying filesystem is writable; they do not alone prove a host mount

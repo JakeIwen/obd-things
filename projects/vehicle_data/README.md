@@ -1248,7 +1248,8 @@ passive B-CAN lease path.
 
 It then runs three loss-accounted recorders with `candump -D`, 16 MiB socket
 receive buffers, ten-minute zstd chunks, a C-CAN priority stream, and full
-streams for every role above the existing 30/25 GiB free-space floors. `-D`
+streams for every role above the unit's 20/15 GiB free-space floors (see
+"Low disk space" below). `-D`
 keeps each receive process attached
 across the broker's expected end-of-interval interface down/up restoration.
 The recorder accepts an armed interface only while the exact broker owner is
@@ -1348,6 +1349,32 @@ not need manual re-arming between ordinary drive legs when enabled. Its
 installed unit is enabled and active. New output is under
 `/mnt/EXFAT512/obd-things/tmp/captures/three_bus_drive/broker-drive/`, and the small
 operational state is `tmp/vehicle_data/drive-recorder-state.json`.
+
+#### Low disk space
+
+The recorder fills its own disk (about 3.5 GB a month) and nothing deletes
+recordings, so low space is an expected state, not a fault.
+`recorder_storage.py` gates every drive:
+
+- A drive starts only with more than the soft floor plus 1 GiB free. Below
+  that the daemon stays up with state `storage_low`, checks every 10 seconds
+  and records again by itself once space returns.
+- It sends one ntfy (`--storage-alert-ntfy-topic`) when less than 2 GiB is left
+  above that line, about three weeks ahead, and one when recording pauses. A
+  new episode needs space to rise 1 GiB above the warning line first.
+- The unit passes `--soft-free-gib 20 --hard-free-gib 15`; the CLI defaults
+  stay 30/25. `van_scan_harvest` and `cruise_harvest` need full C-CAN streams,
+  so there is no reduced recording mode between the floors.
+- Any other fatal error exits 2. After five failures in five minutes systemd
+  stops retrying and `van-drive-recorder-failed.service` (`OnFailure=`) sends an
+  ntfy. Restart it with `sudo systemctl reset-failed van-drive-recorder` and
+  `sudo systemctl start van-drive-recorder`; that is safe at any time, because
+  the recorder is receive-only.
+
+Evidence: free space reached the former 30 GiB floor during the drive of
+2026-11-24 (18:40 Mountain) and the recorder exited 2 on every later drive.
+Of trips 150 to 219 (2026-11-24 to 2026-12-22), 68 have no recording (27 hours
+of driving), trip 174 holds only its first seconds, and trip 173 is complete.
 
 The role-aware battery acquirer supports ordinary passive mode plus one bounded
 local `wake_if_asleep` transaction. It first tries the permanent C-CAN role and

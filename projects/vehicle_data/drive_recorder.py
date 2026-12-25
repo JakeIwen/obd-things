@@ -60,6 +60,7 @@ from projects.vehicle_data.can_interfaces import (
     PassiveInterfaceManager,
     PassiveInterfaceUnavailable,
 )
+from projects.vehicle_data.recorder_storage import Notify, StorageGate, ntfy_notifier
 from tools.passive_drive_capture import CCAN_CORRELATION_BROADCAST_IDS
 
 REPO = Path(__file__).resolve().parents[2]
@@ -95,6 +96,7 @@ DEFAULT_CONDITIONS = (
     "the Pi is not polling; such non-Pi F1 traffic is noted by van_scan_harvest.py"
 )
 WAIT_SECONDS = 1.0
+STORAGE_WAIT_SECONDS = 10.0
 STATUS_TIMEOUT_SECONDS = 2.0
 # The broker serves one request at a time; a parked wake-assisted voltage read keeps it busy
 # for several seconds. Waiting between intervals tolerates that instead of timing out.
@@ -1596,6 +1598,21 @@ def record_one_interval(
         return run_dir
 
 
+def _publish_wait(
+    args: argparse.Namespace, status: str, detail: str, last_detail: str | None
+) -> str:
+    """Record why the daemon is waiting, once per change of reason."""
+    if detail != last_detail:
+        write_state(
+            args.state_path,
+            status=status,
+            detail=detail,
+            output_root=str(args.out_root),
+        )
+        print(f"{utc_now()} {detail}", flush=True)
+    return detail
+
+
 def run_daemon(
     args: argparse.Namespace,
     policy: capture.DiskPolicy,
@@ -1603,6 +1620,7 @@ def run_daemon(
     client: TelemetryClient | None = None,
     idle_client: TelemetryClient | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    notify: Notify | None = None,
 ) -> int:
     if client is None:
         client = TelemetryClient(args.socket, timeout=STATUS_TIMEOUT_SECONDS)
@@ -1611,8 +1629,16 @@ def run_daemon(
             timeout=IDLE_STATUS_TIMEOUT_SECONDS,
         )
     idle_client = idle_client or client
+    storage = StorageGate(args.out_root, policy, notify=notify)
     last_wait_detail = None
     while True:
+        blocked = storage.blocked_detail()
+        if blocked is not None:
+            last_wait_detail = _publish_wait(
+                args, "storage_low", blocked, last_wait_detail
+            )
+            sleep(STORAGE_WAIT_SECONDS)
+            continue
         try:
             status = read_broker_status(idle_client)
             ready = broker_armed_ready(status)
@@ -1629,15 +1655,7 @@ def run_daemon(
                 f"{type(exc).__name__}: {exc}"
             )
         if not ready:
-            if detail != last_wait_detail:
-                write_state(
-                    args.state_path,
-                    status="waiting",
-                    detail=detail,
-                    output_root=str(args.out_root),
-                )
-                print(f"{utc_now()} {detail}", flush=True)
-                last_wait_detail = detail
+            last_wait_detail = _publish_wait(args, "waiting", detail, last_wait_detail)
             sleep(WAIT_SECONDS)
             continue
         last_wait_detail = None
@@ -1720,6 +1738,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--hard-free-gib",
         type=float,
         default=capture.DEFAULT_HARD_FREE_BYTES / 1024**3,
+    )
+    parser.add_argument(
+        "--storage-alert-ntfy-topic",
+        help="ntfy topic told when the output disk runs low; no alert without it",
     )
     return parser
 
@@ -1806,7 +1828,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not args.execute:
             print(json.dumps(plan(args, policy), indent=2, sort_keys=True))
             return 0
-        return run_daemon(args, policy)
+        topic = args.storage_alert_ntfy_topic
+        return run_daemon(args, policy, notify=ntfy_notifier(topic) if topic else None)
     except (DriveRecorderError, capture.CaptureError, OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2

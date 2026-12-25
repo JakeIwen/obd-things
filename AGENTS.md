@@ -535,6 +535,10 @@ hub chain cannot take the CAN adapters' hub down with it; contract, evidence and
 `docs/agent-context.md` section "USB 2.0 block for the disk hub chain".
 `tests/test_usb2_disk_hub_off.py` runs the watcher against a scratch sysfs tree.
 
+`projects/vehicle_data/recorder_storage.py` is the drive recorder's free-space gate: it waits out a
+full EXFAT disk (state `storage_low`) and sends the low-space alerts; `van-drive-recorder-failed.service`
+alerts when systemd gives up. Floors and recovery: vehicle-data README section "Low disk space".
+
 `projects/vehicle_data/van_scan_cache.py` validates the harvested van-scan cache;
 `dtc_cache_validation.py` holds what it shares with the parked-cache validator,
 `parked_dtc_cache.py` (`DtcCacheValidationError`, `HEX_BYTE`, `timestamp_or_none`).
