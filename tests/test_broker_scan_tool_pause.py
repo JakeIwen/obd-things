@@ -292,6 +292,31 @@ class ScanToolPauseBrokerTests(PauseCase):
                           broker._auxiliary_drive_blocked_reason), blocks)
         self.assertTrue(self.watches[-1].alive)
 
+    def test_losing_rpm_evidence_past_the_limit_relaunches_nothing(self):
+        broker = self.broker(MALFORMED)
+        self.cycle(broker)
+        for _ in range(3):
+            self.add_tester_request()
+            self.cycle(broker)
+            self.cycle(broker, 61.0)
+        self.cycle(broker)
+        limited = self.active_status(broker)
+        self.assertEqual(limited[pause.STATUS_KEY]["last_outcome"], "limit_reached")
+        for _ in range(2):
+            self.lose_engine(broker)
+            self.cycle(broker)  # running again, no stop seen
+            self.assertEqual((self.active.calls, self.auxiliary.calls), (4, 4))
+            self.assertEqual(self.active_status(broker), limited)
+            self.assertIsNotNone(broker._auxiliary_drive_blocked_reason)
+        self.stop_engine(broker)
+        self.assertIsNone(broker._active_drive_blocked_reason)
+        self.assertIsNone(broker._auxiliary_drive_blocked_reason)
+        self.assertEqual(self.control.status()["resumes"], 0)
+        broker._passive_engine_evidence = "running"
+        broker._passive_stop_evidence_streak = 0
+        self.cycle(broker)
+        self.assertEqual((self.active.calls, self.auxiliary.calls), (5, 5))
+
     def test_losing_rpm_evidence_with_the_tester_gone_still_needs_the_quiet_period(self):
         broker = self.paused(self.broker())
         self.lose_engine(broker, cycles=6, seconds=1.0)

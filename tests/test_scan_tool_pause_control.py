@@ -153,8 +153,8 @@ def test_cap_of_three_then_limit_reached_without_a_watch():
     assert not control.on_active_end(ENDED, **FACTS)
     assert len(watches) == 3 and control.status()["last_outcome"] == "limit_reached"
     assert journal[-1] == "limit_reached (malformed_response)"
-    assert control.end_engine_run(stop_observed=False)  # no pause: the blocks go, the count stays
-    assert control.status()["resumes"] == 3
+    assert not control.end_engine_run(stop_observed=False)  # the limit's block stays
+    assert (control.status()["resumes"], control.status()["last_outcome"]) == (3, "limit_reached")
     assert not control.on_active_end(ENDED, **FACTS)
     assert control.end_engine_run(stop_observed=True)
     assert control.status()["resumes"] == 0 and control.status()["last_outcome"] is None
@@ -327,6 +327,83 @@ def test_losing_sight_of_the_engine_leaves_a_check_or_a_pause_alone():
     settle(control, "malformed_response")
     assert not control.end_engine_run(stop_observed=False)
     assert control.status()["state"] == "paused" and watches[0].alive
+
+
+def run_with_a_resumed_tester():
+    """A run in which a tester was seen, paused for and resumed after."""
+    control, clock, _journal, watches = make()
+    pause_once(control, clock, watches)
+    clock.now += 61.0
+    assert resume(control)
+    return control, clock, watches
+
+
+def refused(control, **facts):
+    assert not control.on_active_end(ENDED, **{**FACTS, **facts})
+
+
+def unwatched(control, clock, watches):
+    assert control.on_active_end(ENDED, **FACTS)
+    watches[-1].stopped = True
+    clock.now += 45.0
+    settle(control, "malformed_response")
+    assert control.status()["last_outcome"] == "unobserved"
+
+
+def quiet_check(control, clock, watches):
+    assert control.on_active_end(ENDED, **FACTS)
+    clock.now += 15.0
+    settle(control, "malformed_response")
+    assert control.status()["last_outcome"] == "not_scan_tool"
+
+
+def test_unknown_evidence_lifts_an_ended_checks_block_only_when_no_tester_was_seen():
+    cases = {
+        "ineligible": lambda c, k, w: refused(c, hold_active=True),
+        "unobserved": unwatched,
+    }
+    for name, stand_down in cases.items():
+        control, clock, _journal, watches = make()
+        stand_down(control, clock, watches)
+        assert control.end_engine_run(stop_observed=False), name
+        control, clock, watches = run_with_a_resumed_tester()
+        stand_down(control, clock, watches)
+        assert not control.end_engine_run(stop_observed=False), name
+        assert control.end_engine_run(stop_observed=True), name
+        stand_down(control, clock, watches)  # a new run knows of no tester
+        assert control.end_engine_run(stop_observed=False), name
+
+
+def test_a_check_that_saw_no_tester_releases_the_block_even_after_an_earlier_pause():
+    control, clock, watches = run_with_a_resumed_tester()
+    quiet_check(control, clock, watches)
+    assert control.end_engine_run(stop_observed=False)
+    assert control.status()["resumes"] == 1
+
+
+def test_a_tester_seen_too_late_for_a_pause_still_keeps_the_block():
+    control, clock, _journal, watches = make()
+    assert control.on_active_end(ENDED, **FACTS)
+    watches[0].testers.append(clock.now + 15.5)
+    clock.now += 16.0
+    settle(control, "malformed_response")
+    assert control.status()["last_outcome"] == "not_scan_tool"
+    assert not control.end_engine_run(stop_observed=False)
+
+
+def test_a_pause_abandoned_for_a_latch_keeps_its_block():
+    control, clock, _journal, watches = make()
+    pause_once(control, clock, watches)
+    assert settle(control, "scan_tool_connected", latched=True).action is Action.REVERT
+    assert not control.end_engine_run(stop_observed=False)
+    assert control.end_engine_run(stop_observed=True)
+
+
+def test_an_ordinary_helper_end_after_a_resume_is_not_the_testers():
+    """`engine_not_running` is the usual end of a drive; its block must not outlive it."""
+    control, _clock, _watches = run_with_a_resumed_tester()
+    assert not control.on_active_end({**ENDED, "reason": "engine_not_running"}, **FACTS)
+    assert control.end_engine_run(stop_observed=False)
 
 
 def test_a_launch_ends_the_previous_outcome():

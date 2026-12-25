@@ -3263,7 +3263,7 @@ class TelemetryBroker:
         control = self.scan_tool_pause
         if epoch_ended and control is not None and not control.end_engine_run(
                 stop_observed=stop_observed):
-            return  # an active pause keeps both blocks until a stop is seen
+            return  # a pause, or a block a scan tool may have caused, needs a seen stop
         if (
             self._active_drive_blocked_reason is not None
             and epoch_ended

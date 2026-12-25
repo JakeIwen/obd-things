@@ -138,6 +138,11 @@ class PauseRecord:
     radar_at_claim: object = None
     auxiliary_resumable: bool = False
     auxiliary_reason: str | None = None
+    # A tester was seen since the last observed engine stop.
+    tester_in_run: bool = False
+    # The current block follows a stand-down that tester may have caused, so only an
+    # observed stop may lift it: losing sight of the engine proves nothing about the tester.
+    tester_block: bool = False
 
 
 def is_candidate(end: ActiveEnd) -> bool:
@@ -289,6 +294,15 @@ def status_view(record: PauseRecord, evidence: Evidence, now: float,
     ), strict=True))
 
 
+def note_stand_down(record: PauseRecord, candidate: bool) -> None:
+    """A C-CAN helper end: a candidate is the known tester's doing until the watch shows none."""
+    record.tester_block = candidate and record.tester_in_run
+
+
+def note_tester(record: PauseRecord) -> None:
+    record.tester_in_run = record.tester_block = True
+
+
 def begin_checking(record: PauseRecord, end: ActiveEnd, detail: str, now: float) -> None:
     record.state = PauseState.CHECKING
     record.ended_at = now
@@ -298,6 +312,7 @@ def begin_checking(record: PauseRecord, end: ActiveEnd, detail: str, now: float)
 
 
 def mark_paused(record: PauseRecord, wall: str) -> None:
+    note_tester(record)
     record.state = PauseState.PAUSED
     record.paused_at = wall
 

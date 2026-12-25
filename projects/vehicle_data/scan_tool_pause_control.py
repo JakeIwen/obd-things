@@ -104,6 +104,7 @@ class ScanToolPauseControl:
         """
         with self._lock:
             pause.forget_outcome(self._record)
+            self._record.tester_block = False  # a launch has no block
             self._record.radar_at_claim = radar_marker
             self._record.auxiliary_resumable = False
             self._record.auxiliary_reason = None
@@ -127,7 +128,9 @@ class ScanToolPauseControl:
                 hold_active=hold_active, radar_at_claim=self._record.radar_at_claim,
                 radar_at_end=radar_marker, collector_stopping=collector_stopping,
             )
-            if not pause.is_candidate(end):
+            candidate = pause.is_candidate(end)
+            pause.note_stand_down(self._record, candidate)
+            if not candidate:
                 return False
             refusal = pause.eligibility(end, self._record.resumes)
             if refusal is None and self._watch is not None and self._watch.alive:
@@ -167,10 +170,17 @@ class ScanToolPauseControl:
     def _finish(self, outcome: Outcome | Ineligible) -> None:
         with self._lock:
             reason = self._record.original_reason
+            watch = self._watch
             pause.note_outcome(self._record, outcome, self._now_iso())
             self._stop_deferred = False
+            if outcome is Outcome.NOT_SCAN_TOOL:
+                self._record.tester_block = False
         self._journal(f"{pause.outcome_text(outcome)} ({reason})")
         self._stop_watch()
+        # A request too late to make this a pause still shows that a tester is there.
+        if watch is not None and watch.snapshot().tester_frames:
+            with self._lock:
+                pause.note_tester(self._record)
 
     def _snapshot(self):
         watch = self._watch
@@ -288,11 +298,13 @@ class ScanToolPauseControl:
 
         Losing sight of the engine is not a stop: a USB outage or another bus owner
         does that with the engine running and the tester still talking. So without an
-        observed stop a pause and its watch carry on, and the count is never reset.
+        observed stop a pause and its watch carry on, a block that a tester of this run
+        may have caused stays (the resume limit's among them), and the count is never reset.
         """
         with self._lock:
             active = self._record.state is not PauseState.NONE
-        if active and not stop_observed:
+            kept = active or self._record.tester_block
+        if kept and not stop_observed:
             return False
         if active:
             self._finish(Outcome.ENGINE_STOPPED)
@@ -303,6 +315,7 @@ class ScanToolPauseControl:
                 pause.forget_outcome(self._record)
             if stop_observed:
                 self._record.resumes = 0
+                self._record.tester_in_run = self._record.tester_block = False
         return True
 
     def close(self) -> None:
