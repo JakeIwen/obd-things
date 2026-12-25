@@ -22,11 +22,15 @@ class Clock:
 
 
 class FakeWatch:
-    """Evidence the test sets directly; stop() can be told to time out."""
+    """Evidence the test sets directly; stop() can be told to time out.
+
+    ``testers`` are absolute frame times; ``segment_at`` moves the open segment's start
+    (a gap); ``on_stop`` runs inside stop(), before the thread ends.
+    """
 
     def __init__(self, clock):
         self.clock, self.started, self.stopped, self.stop_works = clock, False, False, True
-        self.start_at = None
+        self.start_at = self.segment_at = self.stopped_at = self.on_stop = None
         self.testers = []
 
     @property
@@ -35,20 +39,26 @@ class FakeWatch:
 
     def start(self):
         self.started, self.start_at = True, self.clock.now
+        self.segment_at = self.start_at
 
     def stop(self, timeout):
-        if self.stop_works:
-            self.stopped = True
+        if self.on_stop is not None and self.alive:
+            hook, self.on_stop = self.on_stop, None
+            hook()
+        if self.stop_works and not self.stopped:
+            self.stopped, self.stopped_at = True, self.clock.now
         return self.stopped
 
     def snapshot(self):
-        now = self.clock.now
+        now = self.clock.now if self.stopped_at is None else self.stopped_at
         seen = [t for t in self.testers if t <= now]
-        return Evidence(alive=self.alive, observing=self.alive, segment_start=self.start_at,
-                        heartbeat=now if self.alive else None,
+        observed = self.alive or self.stopped_at is not None
+        return Evidence(alive=self.alive, observing=self.alive, segment_start=self.segment_at,
+                        heartbeat=now if observed else None,
                         tester_frames=len(seen),
                         first_tester_observed=(seen[0] - self.start_at) if seen else None,
-                        last_tester=seen[-1] if seen else None)
+                        last_tester=seen[-1] if seen else None,
+                        stopped_segment_start=self.segment_at if self.stopped_at else None)
 
 
 def make():
@@ -66,9 +76,25 @@ def make():
     return control, clock, journal, watches
 
 
-def settle(control, reason, *, running=True, latched=False, auxiliary=None):
-    return control.settle(block_reason=reason, auxiliary_reason=auxiliary, latched=latched,
-                          running=running)
+def settle(control, reason, *, latched=False):
+    return control.settle(block_reason=reason, latched=latched)
+
+
+def confirm(control, *, admitted=True):
+    """One cycle's resume attempt up to the claim, as the broker makes it."""
+    assert settle(control, "scan_tool_connected") is control_module.NOTHING
+    if not control.resume_ready(running=True):
+        return None
+    return control.confirm_resume(admitted=lambda: admitted)
+
+
+def resume(control):
+    """A resume attempt whose launch claim succeeds; True when it resumed."""
+    if confirm(control) is None:
+        return False
+    control.note_launch((0, False))
+    control.commit_resume()
+    return True
 
 
 def pause_once(control, clock, watches):
@@ -84,10 +110,9 @@ def test_tester_traffic_pauses_then_quiet_resumes_and_counts():
     assert control.status()["state"] == "paused"
     assert control.display()[0]["reason"] == "scan_tool_connected"
     clock.now += 59.0
-    assert settle(control, "scan_tool_connected").action is Action.NONE
+    assert not resume(control)
     clock.now += 1.0
-    decision = settle(control, "scan_tool_connected")
-    assert decision.action is Action.RESUME and watches[0].stopped
+    assert resume(control) and watches[0].stopped
     status = control.status()
     assert status["state"] == "none" and status["resumes"] == 1 and status["last_outcome"] == "resumed"
     assert journal == ["checking (malformed_response)", "paused (malformed_response)", "resumed (1 of 3)"]
@@ -121,8 +146,7 @@ def test_cap_of_three_then_limit_reached_without_a_watch():
     for _ in range(3):
         pause_once(control, clock, watches)
         clock.now += 61.0
-        assert settle(control, "scan_tool_connected").action is Action.RESUME
-        control.note_launch((0, False))
+        assert resume(control)
     assert not control.on_active_end(ENDED, **FACTS)
     assert len(watches) == 3 and control.status()["last_outcome"] == "limit_reached"
     assert journal[-1] == "limit_reached (malformed_response)"
@@ -174,17 +198,115 @@ def test_watch_stop_timeout_defers_the_resume_and_logs_once():
     watches[0].stop_works = False
     clock.now += 61.0
     for _ in range(3):
-        assert settle(control, "scan_tool_connected").action is Action.NONE
+        assert not resume(control)
     assert journal.count("watch stop timed out; resume deferred") == 1
-    watches[0].stop_works = True  # the thread ends; quiet is not re-proved from a dead watch
-    assert settle(control, "scan_tool_connected").action is Action.RESUME
+    watches[0].stop_works = True  # the thread ends, still quiet up to now
+    assert resume(control)
+
+
+def assert_paused_afresh(control, clock, watches, *, count):
+    """Still paused with nothing counted, on a new watch that needs its own 60 s."""
+    status = control.status()
+    assert (status["state"], status["resumes"]) == ("paused", 0)
+    assert len(watches) == count and watches[-1].alive
+    clock.now += 59.0
+    assert not resume(control)
+    clock.now += 1.0
+    assert resume(control) and control.status()["resumes"] == 1
+
+
+def test_a_tester_frame_received_during_the_stop_withdraws_the_resume():
+    control, clock, journal, watches = make()
+    pause_once(control, clock, watches)
+    clock.now += 61.0
+    watches[0].on_stop = lambda: watches[0].testers.append(clock.now)
+    assert not resume(control)
+    assert "resume withdrawn; the quiet period starts again" in journal
+    assert_paused_afresh(control, clock, watches, count=2)
+
+
+def test_a_gap_during_the_stop_withdraws_the_resume():
+    control, clock, _journal, watches = make()
+    pause_once(control, clock, watches)
+    clock.now += 61.0
+    watches[0].on_stop = lambda: setattr(watches[0], "segment_at", clock.now)
+    assert not resume(control)
+    assert_paused_afresh(control, clock, watches, count=2)
+
+
+def test_a_delayed_stop_is_judged_by_its_final_evidence():
+    control, clock, _journal, watches = make()
+    pause_once(control, clock, watches)
+    watches[0].stop_works = False
+    clock.now += 61.0
+    assert not resume(control)  # due, but the thread has not ended
+    clock.now += 1.0
+    watches[0].testers.append(clock.now)  # it receives this before it ends
+    watches[0].stop_works = True
+    assert not resume(control)
+    assert_paused_afresh(control, clock, watches, count=2)
+
+
+def test_a_watch_that_ended_long_before_the_decision_is_replaced():
+    control, clock, _journal, watches = make()
+    pause_once(control, clock, watches)
+    watches[0].stop_works = False
+    clock.now += 61.0
+    assert not resume(control)
+    watches[0].stop_works = True
+    watches[0].stop(0)  # ends by itself, then nothing watches for 3 s
+    clock.now += 3.0
+    assert not resume(control)
+    assert_paused_afresh(control, clock, watches, count=2)
+
+
+def test_a_refused_claim_keeps_the_pause_uncounted():
+    control, clock, _journal, watches = make()
+    pause_once(control, clock, watches)
+    clock.now += 61.0
+    assert confirm(control) is not None
+    control.refuse_resume()
+    assert_paused_afresh(control, clock, watches, count=2)
+
+
+def test_an_unadmitted_resume_neither_counts_nor_watches_again():
+    control, clock, _journal, watches = make()
+    pause_once(control, clock, watches)
+    clock.now += 61.0
+    assert confirm(control, admitted=False) is None
+    assert control.status()["state"] == "paused" and control.status()["resumes"] == 0
+    assert len(watches) == 1 and not watches[0].alive
+
+
+def test_a_failed_watch_start_keeps_the_pause_and_is_retried():
+    clock, journal, watches, broken = Clock(), [], [], []
+
+    def factory():
+        if broken:
+            raise OSError("no thread")
+        watches.append(FakeWatch(clock))
+        return watches[-1]
+    control = ScanToolPauseControl(watch_factory=factory, monotonic=clock, journal=journal.append)
+    control.note_launch((0, False))
+    pause_once(control, clock, watches)
+    clock.now += 61.0
+    assert confirm(control) is not None
+    broken.append(True)
+    control.refuse_resume()
+    for _ in range(3):
+        assert not resume(control)
+    assert control.status()["state"] == "paused"
+    assert journal.count("watch start failed; still paused, retrying") == 1
+    broken.clear()
+    assert not resume(control)
+    assert_paused_afresh(control, clock, watches, count=2)
 
 
 def test_engine_stop_during_a_pause_ends_it_and_resets_the_count():
     control, clock, journal, watches = make()
     pause_once(control, clock, watches)
     clock.now += 61.0
-    assert settle(control, "scan_tool_connected", running=False).action is Action.NONE
+    assert not control.resume_ready(running=False)
     control.end_engine_run()
     assert watches[0].stopped and control.status()["last_outcome"] == "engine_stopped"
     assert control.status()["state"] == "none"
@@ -211,16 +333,15 @@ def test_auxiliary_block_clears_only_after_a_teardown_end():
     pause_once(control, clock, watches)
     assert control.display()[1] is not None
     clock.now += 61.0
-    decision = settle(control, "scan_tool_connected", auxiliary="engine_not_running")
-    assert decision.clear_auxiliary is True
-
+    assert confirm(control).auxiliary_reason == "engine_not_running"
     control.note_launch((0, False))
+    control.commit_resume()
     control.note_auxiliary_end({"reason": "response_timeout", "restored": True},
                                teardown=False, latched=False)
     pause_once(control, clock, watches)
     assert control.display()[1] is None
     clock.now += 61.0
-    assert settle(control, "scan_tool_connected", auxiliary="response_timeout").clear_auxiliary is False
+    assert confirm(control).auxiliary_reason is None
 
 
 def test_checking_detail_and_status_fields():

@@ -1,11 +1,17 @@
 """Broker side of the scan-tool pause: the one pause record, its watch, its journal lines.
 
-Only the broker's collector thread calls ``on_active_end``, ``settle``,
-``end_engine_run`` and ``close`` (the B-CAN auxiliary thread calls only
-``note_auxiliary_end``; API threads only ``status``). The control's lock is a
-leaf lock: callers never hold ``broker._lock`` while calling in, and the watch
-is stopped (a bounded join) outside it. The rules themselves are in the pure
-``scan_tool_pause`` module; this class only applies them.
+Only the broker's collector thread advances the pause (the B-CAN auxiliary thread
+calls only ``note_auxiliary_end``; shutdown calls ``close``; API threads only read).
+The control's lock is a leaf lock: callers never hold ``broker._lock`` while
+calling in, and the watch is stopped (a bounded join) outside it. The rules
+themselves are in the pure ``scan_tool_pause`` module; this class only applies them.
+
+A resume takes three calls, so that the bus is watched until the launch:
+``resume_ready`` (nothing changes, the watch runs on), then, with every other
+admission step behind it, ``confirm_resume`` (stops the watch and judges its final
+evidence), then, once the launch is claimed, ``commit_resume`` (which counts it) or
+``refuse_resume``. Anything short of a claim leaves the pause in place, uncounted,
+with a fresh watch and a fresh quiet period.
 """
 from __future__ import annotations
 
@@ -27,27 +33,33 @@ STARTUP_LINE = "scan-tool resume enabled"
 class Action(StrEnum):
     NONE = "none"
     MARK_PAUSED = "mark_paused"
-    RESUME = "resume"
     REVERT = "revert"
 
 
 @dataclass(frozen=True)
 class Decision:
-    """What the broker must do to its blocks after ``settle``.
+    """What the broker must do to its C-CAN block after ``settle``.
 
-    ``REVERT`` carries the reason and detail the pause replaced; ``RESUME``
-    says whether the B-CAN block left by this epoch's teardown may go too
-    (only while it still has ``auxiliary_reason``).
+    ``REVERT`` carries the reason and detail the pause replaced.
     """
 
     action: Action = Action.NONE
     reason: str | None = None
     detail: str | None = None
-    clear_auxiliary: bool = False
-    auxiliary_reason: str | None = None
 
 
 NOTHING = Decision()
+
+
+@dataclass(frozen=True)
+class ConfirmedResume:
+    """A resume whose quiet period held up to the watch's stop; claim the launch now.
+
+    ``auxiliary_reason`` is the B-CAN block this epoch's teardown left, which may go
+    too while it is still that; None when the B-CAN helper ended on its own.
+    """
+
+    auxiliary_reason: str | None
 
 
 def _journal(text: str) -> None:
@@ -65,8 +77,8 @@ class ScanToolPauseControl:
         self._lock = threading.Lock()
         self._record = PauseRecord()
         self._watch = None
-        self._resume_pending = False
-        self._deferral_logged = False
+        self._stop_deferred = False  # a resume's watch stop timed out; it is still ending
+        self._logged: set[str] = set()  # lines journalled once per pause
 
     @property
     def reason(self) -> str:
@@ -74,6 +86,13 @@ class ScanToolPauseControl:
 
     def _now_iso(self) -> str:
         return self._wall().isoformat()
+
+    def _journal_once(self, text: str) -> None:
+        with self._lock:
+            if text in self._logged:
+                return
+            self._logged.add(text)
+        self._journal(text)
 
     # Helper ends -----------------------------------------------------------
 
@@ -117,7 +136,8 @@ class ScanToolPauseControl:
             if refusal is not None:
                 pause.note_outcome(self._record, refusal, self._now_iso())
             else:
-                self._watch, self._resume_pending, self._deferral_logged = watch, False, False
+                self._watch, self._stop_deferred = watch, False
+                self._logged.clear()
                 pause.begin_checking(self._record, end, detail, self._monotonic())
         if refusal is not None:
             self._journal(f"{pause.outcome_text(refusal)} ({end.reason})")
@@ -143,7 +163,7 @@ class ScanToolPauseControl:
         with self._lock:
             reason = self._record.original_reason
             pause.note_outcome(self._record, outcome, self._now_iso())
-            self._resume_pending = False
+            self._stop_deferred = False
         self._journal(f"{pause.outcome_text(outcome)} ({reason})")
         self._stop_watch()
 
@@ -151,8 +171,11 @@ class ScanToolPauseControl:
         watch = self._watch
         return watch.snapshot() if watch is not None else pause.Evidence()
 
-    def settle(self, *, block_reason, auxiliary_reason, latched: bool, running: bool) -> Decision:
-        """Advance the pause one collector cycle; the broker applies the returned decision."""
+    def settle(self, *, block_reason, latched: bool) -> Decision:
+        """Advance the pause one collector cycle; the broker applies the returned decision.
+
+        This never ends a pause in a resume: that is ``confirm_resume``'s alone.
+        """
         decided = None
         with self._lock:
             record = self._record
@@ -166,9 +189,6 @@ class ScanToolPauseControl:
                 decided = pause.classify(record.ended_at, self._snapshot(), self._monotonic())
                 if decided is PauseState.PAUSED:
                     pause.mark_paused(record, self._now_iso())
-            elif not abandon and not self._resume_pending:
-                self._resume_pending = pause.resume_due(
-                    record, self._snapshot(), self._monotonic(), running=running)
         if abandon:
             self._finish(Outcome.ABANDONED)
             if latched and state is PauseState.PAUSED:
@@ -180,33 +200,83 @@ class ScanToolPauseControl:
         if decided is not None:
             self._finish(decided)
             return NOTHING
-        if state is PauseState.CHECKING:
-            return NOTHING
-        return self._resume_if_stopped(running, auxiliary_reason)
+        if state is PauseState.PAUSED:
+            self._replace_dead_watch()
+        return NOTHING
 
-    def _resume_if_stopped(self, running: bool, auxiliary_reason) -> Decision:
-        """Resume once the watch has ended (lease released); a timed-out stop retries next cycle."""
+    def _replace_dead_watch(self) -> None:
+        """A pause always has a watch: one that ended without a usable final evidence is replaced."""
         with self._lock:
-            if not (self._resume_pending and running):
-                return NOTHING
+            watch = self._watch
+            if watch is not None and (watch.alive or pause.quiet_confirmed(
+                    watch.snapshot(), self._monotonic())):
+                return
+            self._watch, self._stop_deferred = None, False
+        self._start_fresh_watch()
+
+    def _start_fresh_watch(self) -> None:
+        """Observe again from nothing; a failed start leaves the pause and is retried next cycle."""
+        try:
+            watch = self._watch_factory()
+            watch.start()
+        except Exception:
+            self._journal_once("watch start failed; still paused, retrying")
+            return
+        with self._lock:
+            self._watch = watch
+
+    # Resume --------------------------------------------------------------------
+
+    def resume_ready(self, *, running: bool) -> bool:
+        """The quiet period is due (or its watch is still ending); decides nothing yet."""
+        with self._lock:
+            if self._record.state is not PauseState.PAUSED or not running:
+                return False
+            return self._stop_deferred or pause.resume_due(
+                self._record, self._snapshot(), self._monotonic(), running=running)
+
+    def confirm_resume(self, *, admitted) -> ConfirmedResume | None:
+        """Stop the watch and judge its final evidence; None leaves the pause in place.
+
+        The caller claims the launch at once and answers with ``commit_resume`` or
+        ``refuse_resume``. ``admitted`` is asked after the join, which is long enough
+        for a shutdown to begin or a late B-CAN end to latch; the next cycle, if there
+        is one, settles what a refusal here means.
+        """
+        with self._lock:
+            watch = self._watch
+        if watch is None:
+            return None
         if not self._stop_watch():
             with self._lock:
-                log = not self._deferral_logged
-                self._deferral_logged = True
-            if log:
-                self._journal("watch stop timed out; resume deferred")
-            return NOTHING
+                self._stop_deferred = True
+            self._journal_once("watch stop timed out; resume deferred")
+            return None
+        final = watch.snapshot()
         with self._lock:
-            record = self._record
-            clear_auxiliary = (record.auxiliary_resumable
-                               and auxiliary_reason == record.auxiliary_reason)
-            left = record.auxiliary_reason
-            pause.note_outcome(record, Outcome.RESUMED, self._now_iso())
-            record.auxiliary_resumable, record.auxiliary_reason = False, None
-            self._resume_pending = False
-            count = record.resumes
+            self._stop_deferred = False
+            confirmed = pause.quiet_confirmed(final, self._monotonic())
+            left = self._record.auxiliary_reason if self._record.auxiliary_resumable else None
+        if not admitted():
+            return None
+        if not confirmed:
+            self._journal("resume withdrawn; the quiet period starts again")
+            self._start_fresh_watch()
+            return None
+        return ConfirmedResume(auxiliary_reason=left)
+
+    def commit_resume(self) -> None:
+        """The confirmed resume's launch is claimed: end the pause and count it."""
+        with self._lock:
+            pause.note_outcome(self._record, Outcome.RESUMED, self._now_iso())
+            count = self._record.resumes
         self._journal(f"resumed ({count} of {pause.RESUME_LIMIT})")
-        return Decision(Action.RESUME, clear_auxiliary=clear_auxiliary, auxiliary_reason=left)
+
+    def refuse_resume(self) -> None:
+        """The confirmed resume's launch was not claimed: stay paused and observe again."""
+        self._start_fresh_watch()
+
+    # Engine run ----------------------------------------------------------------
 
     def end_engine_run(self) -> None:
         """Passive evidence ended the engine-running epoch: drop any pause and reset the count."""
@@ -218,7 +288,6 @@ class ScanToolPauseControl:
             self._stop_watch()
         with self._lock:
             self._record.resumes = 0
-            self._resume_pending = False
 
     def close(self) -> None:
         self._stop_watch()

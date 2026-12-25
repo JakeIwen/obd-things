@@ -152,6 +152,16 @@ def test_resume_due_needs_a_pause_a_running_engine_and_sixty_quiet_seconds():
         assert not pause.resume_due(PauseRecord(state=state), observing(0.0, 90.0), 90.0, running=True)
 
 
+def test_final_evidence_confirms_only_sixty_quiet_seconds_up_to_a_recent_stop():
+    final = Evidence(heartbeat=60.0, stopped_segment_start=0.0)
+    assert pause.quiet_confirmed(final, 60.0) and pause.quiet_confirmed(final, 62.0)
+    assert not pause.quiet_confirmed(final, 62.1)  # unobserved for too long since the stop
+    assert not pause.quiet_confirmed(replace(final, alive=True), 60.0)
+    assert not pause.quiet_confirmed(replace(final, last_tester=0.1), 60.0)
+    assert not pause.quiet_confirmed(replace(final, stopped_segment_start=0.1), 60.0)
+    assert not pause.quiet_confirmed(replace(final, stopped_segment_start=None), 60.0)
+
+
 def test_pause_display_and_detail_stay_constant_for_the_whole_pause():
     record = PauseRecord()
     assert pause.display_updates(record) == (None, None)

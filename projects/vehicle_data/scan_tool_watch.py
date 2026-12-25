@@ -7,7 +7,8 @@ same shared passive turn and leases as the display feeds, re-proves the route
 (identity, healthy, listen-only, no inhibit) once a second and yields to a
 waiting cooperative active owner. Anything that stops observation (lease,
 route, adapter, truncation, exception) is recorded as a gap; only the evidence
-it writes leaves this module.
+it writes leaves this module. A requested stop reads what is still queued and
+publishes final evidence, which alone decides whether a resume may go ahead.
 """
 from __future__ import annotations
 
@@ -40,6 +41,16 @@ class WatchEvidence:
         self._frames = 0
         self._first_observed = None
         self._last_tester = None
+        self._stopped_start = None
+
+    def _beat(self, now):
+        """Extend the open segment to ``now`` (lock held), or start one after a late beat."""
+        if not self._observing:
+            return
+        if now - self._heartbeat > pause.OBSERVATION_GAP_SECONDS:
+            self._close_segment()
+            self._observing, self._segment_start = True, now
+        self._heartbeat = now
 
     def _close_segment(self):
         if self._observing and self._segment_start is not None and self._heartbeat is not None:
@@ -56,17 +67,14 @@ class WatchEvidence:
     def heartbeat(self, now: float) -> None:
         """Everything queued up to ``now`` has been read; a late beat breaks continuity."""
         with self._lock:
-            if not self._observing:
-                return
-            if now - self._heartbeat > pause.OBSERVATION_GAP_SECONDS:
-                self._close_segment()
-                self._observing, self._segment_start = True, now
-            self._heartbeat = now
+            self._beat(now)
 
     def foreign(self, now: float) -> None:
         """A tester request (or lost frames, which may have been one) was received at ``now``."""
-        self.heartbeat(now)
+        # One update: a snapshot between the beat and the frame would read this
+        # frame's own time as proof of quiet.
         with self._lock:
+            self._beat(now)
             self._frames += 1
             if self._first_observed is None:
                 open_part = (now - self._segment_start
@@ -79,6 +87,13 @@ class WatchEvidence:
         with self._lock:
             self._close_segment()
 
+    def finish(self, now: float) -> None:
+        """A requested stop, with the queue read up to ``now``: keep the final segment's start."""
+        with self._lock:
+            self._beat(now)
+            self._stopped_start = self._segment_start
+            self._close_segment()
+
     def end(self) -> None:
         with self._lock:
             self._close_segment()
@@ -89,7 +104,7 @@ class WatchEvidence:
                 alive=alive, observing=self._observing, segment_start=self._segment_start,
                 heartbeat=self._heartbeat, closed_seconds=self._closed,
                 tester_frames=self._frames, first_tester_observed=self._first_observed,
-                last_tester=self._last_tester,
+                last_tester=self._last_tester, stopped_segment_start=self._stopped_start,
             )
 
 
@@ -153,7 +168,7 @@ class ScanToolWatch:
         try:
             frame, ancillary, flags, _address = sock.recvmsg(
                 pcm.CAN_FRAME_SIZE, socket.CMSG_SPACE(4))
-        except socket.timeout:
+        except (socket.timeout, BlockingIOError):
             self.evidence.heartbeat(self.monotonic())
             return dropped
         now = self.monotonic()
@@ -191,6 +206,11 @@ class ScanToolWatch:
                     self._check(route)
                     next_check = self.monotonic() + pause.ROUTE_RECHECK_SECONDS
                 dropped = self._receive(sock, dropped)
+            # A request may have been queued since the last read. One read without
+            # waiting settles it: any frame there already breaks the quiet.
+            sock.settimeout(0.0)
+            self._receive(sock, dropped)
+            self.evidence.finish(self.monotonic())
         finally:
             self.evidence.gap(self.monotonic())
             sock.close()

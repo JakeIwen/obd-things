@@ -32,11 +32,15 @@ class Log:
 
 
 class FakeSocket:
-    """Scripted receive queue. Any send method is recorded and raises."""
+    """Scripted receive queue. Any send method is recorded and raises.
+
+    ``queued`` is what a read without waiting (timeout 0, at a requested stop) finds.
+    """
 
     def __init__(self, script, clock, log, on_empty, step=0.25):
         self.script, self.clock, self.log, self.on_empty, self.step = list(script), clock, log, on_empty, step
-        self.options, self.bound, self.bound_in_lease, self.timeout, self.closed = [], None, None, None, False
+        self.options, self.bound, self.bound_in_lease, self.timeouts, self.closed = [], None, None, [], False
+        self.queued = []
 
     def __getattr__(self, name):
         if name.startswith("send"):
@@ -51,9 +55,13 @@ class FakeSocket:
         self.bound, self.bound_in_lease = address, self.log.in_lease
 
     def settimeout(self, value):
-        self.timeout = value
+        self.timeouts.append(value)
 
     def recvmsg(self, size, ancillary_size):
+        if self.timeouts[-1] == 0.0:
+            if not self.queued:
+                raise BlockingIOError
+            return self.queued.pop(0)
         self.clock.now += self.step
         if not self.script:
             self.on_empty()
@@ -124,6 +132,7 @@ def make_watch(*scripts, route_fails=None, yield_at=None, check=None):
 
     watch = ScanToolWatch(object(), socket_factory=factory, monotonic=clock, route=route,
                           check_route=check_route, yield_requested=yielding)
+    watch._stop.wait = lambda timeout: watch._stop.is_set()  # no real time between leases
     holder["watch"] = watch
     return watch, clock, log, sockets, checks
 
@@ -136,7 +145,7 @@ def test_socket_is_receive_only_filtered_and_bound_inside_the_lease():
     assert list(struct.iter_unpack("=II", sock.options[0][2])) == list(FILTERS)
     assert (socket.SOL_SOCKET, scan_tool_watch.SO_RXQ_OVFL, 1) in sock.options
     assert sock.bound == ("can7",) and sock.bound_in_lease is True
-    assert sock.timeout == pause.RECEIVE_TIMEOUT_SECONDS and sock.closed
+    assert sock.timeouts == [pause.RECEIVE_TIMEOUT_SECONDS, 0.0] and sock.closed
     assert checks[0][:5] == ("c-can", "C-CAN", 500000, ROUTE, True)
     assert log.sends == []
     evidence = watch.snapshot()
@@ -251,6 +260,80 @@ def test_late_heartbeat_restarts_the_segment():
     snap = evidence.snapshot(alive=True)
     assert snap.closed_seconds == 1.0 and snap.segment_start == 3.5
     assert pause.quiet_seconds(snap, 3.5) == 0.0
+
+
+def quiet_then(*last, queued=()):
+    """A watch stopped after 61 quiet seconds, with ``last`` read during the stop."""
+    watch, clock, _log, sockets, _checks = make_watch([TIMEOUT] * 243)
+
+    def during_stop():
+        watch._stop.set()
+        return last[0] if last else TIMEOUT
+    original = watch.socket_factory
+
+    def factory(*args):
+        sock = original(*args)
+        sock.queued = list(queued)
+        plain = sock.recvmsg
+
+        def recvmsg(size, ancillary_size):
+            if sock.timeouts[-1] and not sock.script:
+                sock.script.append(during_stop())
+            return plain(size, ancillary_size)
+        sock.recvmsg = recvmsg
+        return sock
+    watch.socket_factory = factory
+    watch.run()
+    return pause.quiet_confirmed(watch.snapshot(), clock.now), watch.snapshot()
+
+
+def test_final_evidence_of_a_requested_stop_covers_what_was_still_queued():
+    confirmed, evidence = quiet_then()
+    assert confirmed and evidence.stopped_segment_start == 100.0 and evidence.heartbeat == 161.0
+    # A request read while the stop was being asked for, or still queued on the socket.
+    assert quiet_then(received())[0] is False
+    confirmed, evidence = quiet_then(queued=[received()])
+    assert confirmed is False and evidence.tester_frames == 1
+    # Lost or damaged frames break the quiet too, and so does an adapter error.
+    assert quiet_then(queued=[received(flags=socket.MSG_TRUNC)])[0] is False
+    assert quiet_then(received(ancillary=[overflow(2)]))[0] is False
+    confirmed, evidence = quiet_then(OSError("adapter gone"))
+    assert confirmed is False and evidence.stopped_segment_start is None
+
+
+def test_a_yield_leaves_no_final_evidence():
+    watch, clock, _log, _sockets, _checks = make_watch([TIMEOUT] * 300, yield_at=lambda now: now >= 165.0)
+    watch._stop.wait = lambda timeout: watch._stop.set()  # the stop comes while yielded
+    watch.run()
+    assert not pause.quiet_confirmed(watch.snapshot(), clock.now)
+
+
+def test_no_snapshot_reads_a_tester_frame_as_quiet():
+    """The frame and its time are published together: every snapshot at that time shows the frame."""
+    evidence = WatchEvidence()
+    evidence.begin(0.0)
+    for second in range(1, 60):
+        evidence.heartbeat(float(second))
+    seen = []
+
+    class SnapshotOnRelease:
+        """The evidence lock, with a reader that gets in at every release."""
+
+        def __init__(self, lock):
+            self.lock, self.reading = lock, False
+
+        def __enter__(self):
+            self.lock.acquire()
+
+        def __exit__(self, *exc):
+            self.lock.release()
+            if not self.reading:
+                self.reading = True
+                seen.append(evidence.snapshot(alive=True))
+                self.reading = False
+    evidence._lock = SnapshotOnRelease(evidence._lock)
+    evidence.foreign(60.0)
+    assert seen and all(pause.quiet_seconds(snap, 60.0) < pause.QUIET_SECONDS for snap in seen)
 
 
 def test_stop_releases_within_the_timeout():

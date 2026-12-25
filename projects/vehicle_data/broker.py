@@ -3149,20 +3149,34 @@ class TelemetryBroker:
         if self._helper_hold.active:
             self._show_helpers_held()
             return
-        if self._active_drive_blocked_reason is not None:
+        resuming = self._scan_tool_resume_ready()  # the pause's block may go, at the claim
+        if self._active_drive_blocked_reason is not None and not resuming:
             self._show_active_blocked()
             return
         if self.display_receiver is not None and not self.display_receiver.pause_passive():
             self.display_receiver.resume_passive()
+            if resuming:  # still paused, and the watch still observes
+                self._show_active_blocked()
+                return
             self._record_active_failure("can_busy", "display observer is still releasing its lease")
+            return
+        # From the watch's stop to the claim nothing waits: C-CAN is unobserved in between.
+        resume = self._confirm_scan_tool_resume() if resuming else None
+        if resuming and resume is None:
+            if self.display_receiver is not None:
+                self.display_receiver.resume_passive()
+            self._show_active_blocked()
             return
         if not self._claim_helper_launch("active_drive"):
             # A hold landed after the check above; it wins and nothing launches.
+            if resume is not None:
+                self.scan_tool_pause.refuse_resume()
             if self.display_receiver is not None:
                 self.display_receiver.resume_passive()
             self._show_helpers_held()
             return
         with claimed_run(lambda outcome: self._end_helper_run("active_drive", outcome)) as finished:
+            self._apply_scan_tool_launch(resume)
             self._supervise_drive_epoch(finished)
 
     @property
@@ -3178,10 +3192,8 @@ class TelemetryBroker:
         if (control := self.scan_tool_pause) is None:
             return
         with self._lock:
-            block, auxiliary = self._active_drive_blocked_reason, self._auxiliary_drive_blocked_reason
-            latched = self._active_drive_restoration_latched or self._auxiliary_drive_restoration_latched
-        decision = control.settle(block_reason=block, auxiliary_reason=auxiliary, latched=latched,
-                                  running=self._passive_engine_evidence == "running")
+            block = self._active_drive_blocked_reason
+        decision = control.settle(block_reason=block, latched=self._any_drive_restoration_latched())
         status = control.status()
         with self._lock:
             if decision.action is scan_tool_pause_control.Action.MARK_PAUSED:
@@ -3189,11 +3201,32 @@ class TelemetryBroker:
             elif decision.action is scan_tool_pause_control.Action.REVERT:
                 self._active_drive_blocked_reason = decision.reason
                 self._active_drive_blocked_detail = decision.detail
-            elif decision.action is scan_tool_pause_control.Action.RESUME:
-                self._active_drive_blocked_reason = self._active_drive_blocked_detail = None
-                left = self._auxiliary_drive_blocked_reason == decision.auxiliary_reason
-                if decision.clear_auxiliary and left:  # still the block the teardown left
-                    self._auxiliary_drive_blocked_reason = self._auxiliary_drive_blocked_detail = None
+            self._active_drive[scan_tool_pause_control.STATUS_KEY] = status
+
+    def _any_drive_restoration_latched(self) -> bool:
+        return self._active_drive_restoration_latched or self._auxiliary_drive_restoration_latched
+
+    def _scan_tool_resume_ready(self) -> bool:
+        control = self.scan_tool_pause
+        return control is not None and control.resume_ready(
+            running=self._passive_engine_evidence == "running")
+
+    def _confirm_scan_tool_resume(self) -> scan_tool_pause_control.ConfirmedResume | None:
+        return self.scan_tool_pause.confirm_resume(
+            admitted=lambda: not (self._collector_stop.is_set() or self._any_drive_restoration_latched()))
+
+    def _apply_scan_tool_launch(self, resume: scan_tool_pause_control.ConfirmedResume | None) -> None:
+        """The C-CAN launch is claimed: lift a confirmed resume's blocks and count it."""
+        if resume is None:
+            return
+        control = self.scan_tool_pause
+        control.commit_resume()
+        status = control.status()
+        with self._lock:
+            self._active_drive_blocked_reason = self._active_drive_blocked_detail = None
+            left = resume.auxiliary_reason
+            if left is not None and self._auxiliary_drive_blocked_reason == left:
+                self._auxiliary_drive_blocked_reason = self._auxiliary_drive_blocked_detail = None
             self._active_drive[scan_tool_pause_control.STATUS_KEY] = status
 
     def _show_scan_tool_pause(self) -> bool:

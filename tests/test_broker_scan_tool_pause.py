@@ -248,18 +248,88 @@ class ScanToolPauseBrokerTests(PauseCase):
         self.assertEqual(self.control.status()["last_outcome"], "engine_stopped")
         self.assertIsNone(broker._active_drive_blocked_reason)
 
-    def test_hold_shows_held_and_the_launch_waits_for_its_end(self):
+    def test_a_tester_that_reconnects_during_a_hold_is_seen(self):
         broker = self.paused(self.broker())
         code, _body = broker.helper_hold_request(dict(HOLD_ON))
         self.assertIn(code, (200, 202))
         self.cycle(broker)
         self.assertEqual(self.active_status(broker)["reason"], "held")
-        self.cycle(broker, 61.0)  # the resume comes due during the hold
-        self.assertIsNone(broker._active_drive_blocked_reason)
+        self.cycle(broker, 61.0)  # the quiet period comes due during the hold
+        self.assertEqual(broker._active_drive_blocked_reason, "scan_tool_connected")
+        self.assertTrue(self.watches[0].alive)
+        self.assertEqual(self.control.status()["resumes"], 0)
+        self.add_tester_request()
+        self.cycle(broker, 10.0)
+        broker.helper_hold_request(dict(HOLD_OFF))
+        self.cycle(broker)
+        self.assertEqual(self.active_status(broker)["reason"], "scan_tool_connected")
+        self.cycle(broker, 48.0)
+        self.assertEqual(self.active.calls, 1)
+        self.cycle(broker, 2.0)
+        self.assertEqual(self.active.calls, 2)
+        self.assertEqual(len(self.watches), 1)
+
+    def test_quiet_observed_during_a_hold_counts_when_it_ends(self):
+        broker = self.paused(self.broker())
+        broker.helper_hold_request(dict(HOLD_ON))
+        self.cycle(broker, 61.0)
         self.assertEqual(self.active.calls, 1)
         broker.helper_hold_request(dict(HOLD_OFF))
         self.cycle(broker)
-        self.assertEqual(self.active.calls, 2)
+        self.assertEqual((self.active.calls, self.control.status()["resumes"]), (2, 1))
+
+    def test_a_display_receiver_that_keeps_its_lease_leaves_the_pause_and_its_watch(self):
+        broker = self.paused(self.broker())
+        broker.display_receiver = receiver = mock.Mock()
+        receiver.pause_passive.return_value = False
+        self.cycle(broker, 61.0)
+        self.assertEqual(self.active_status(broker)["reason"], "scan_tool_connected")
+        self.assertEqual(self.control.status()["resumes"], 0)
+        self.assertEqual(broker.metric_response("generator.field_duty")["reason"],
+                         "scan_tool_connected")
+        self.assertTrue(self.watches[0].alive)
+        receiver.resume_passive.assert_called_once_with()
+        self.add_tester_request()  # seen, because the same watch runs on
+        receiver.pause_passive.return_value = True
+        self.cycle(broker, 50.0)
+        self.assertEqual(self.active.calls, 1)
+        self.cycle(broker, 11.0)
+        self.assertEqual((self.active.calls, len(self.watches)), (2, 1))
+
+    def refuse_during_stop(self, broker, hook):
+        """The quiet period comes due and ``hook`` runs while the watch is stopping."""
+        self.watches[-1].on_stop = hook
+        self.cycle(broker, 61.0)
+        self.assertEqual((self.active.calls, self.auxiliary.calls), (1, 1))
+        self.assertEqual(self.control.status()["resumes"], 0)
+        self.assertEqual(broker._active_drive_blocked_reason, "scan_tool_connected")
+        self.assertIsNotNone(broker._auxiliary_drive_blocked_reason)
+
+    def test_a_tester_request_received_during_the_stop_keeps_the_pause(self):
+        broker = self.paused(self.broker())
+        self.refuse_during_stop(
+            broker, lambda: self.watches[0].testers.append(self.clock.now))
+        self.cycle(broker, 59.0)
+        self.assertEqual(self.active.calls, 1)
+        self.cycle(broker, 1.0)
+        self.assertEqual((self.active.calls, len(self.watches)), (2, 2))
+
+    def test_a_hold_that_lands_before_the_claim_restarts_the_observation(self):
+        broker = self.paused(self.broker())
+        self.refuse_during_stop(broker, lambda: broker.helper_hold_request(dict(HOLD_ON)))
+        self.assertEqual(self.active_status(broker)["reason"], "held")
+        self.assertTrue(self.watches[1].alive)
+        broker.helper_hold_request(dict(HOLD_OFF))
+        self.cycle(broker, 59.0)
+        self.assertEqual(self.active.calls, 1)
+        self.cycle(broker, 1.0)
+        self.assertEqual((self.active.calls, self.control.status()["resumes"]), (2, 1))
+
+    def test_a_shutdown_during_the_stop_launches_nothing(self):
+        broker = self.paused(self.broker())
+        self.refuse_during_stop(broker, lambda: broker.stop_collector(timeout=1.0))
+        self.assertEqual(len(self.watches), 1)  # and nothing watches again
+        self.assertFalse(self.watches[0].alive)
 
     def test_bcan_latch_makes_the_end_ineligible(self):
         broker = self.broker(auxiliary=TeardownSupervisor(FAILED_AUXILIARY))

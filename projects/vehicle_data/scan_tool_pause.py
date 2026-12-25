@@ -102,7 +102,9 @@ class Evidence:
 
     ``closed_seconds`` sums finished observation segments; the open segment
     runs from ``segment_start`` to the last ``heartbeat``. ``first_tester_observed``
-    is the observed total when the first tester frame arrived.
+    is the observed total when the first tester frame arrived. ``stopped_segment_start`` is set only in the final
+    evidence of a watch that observed up to its requested stop (``heartbeat`` is then
+    the stop); any other end of observation leaves it None.
     """
 
     alive: bool = False
@@ -113,6 +115,7 @@ class Evidence:
     tester_frames: int = 0
     first_tester_observed: float | None = None
     last_tester: float | None = None
+    stopped_segment_start: float | None = None
 
 
 @dataclass
@@ -205,6 +208,21 @@ def quiet_seconds(evidence: Evidence, now: float) -> float:
     if evidence.last_tester is not None and evidence.last_tester > start:
         start = evidence.last_tester
     return max(0.0, evidence.heartbeat - start)
+
+
+def quiet_confirmed(evidence: Evidence, now: float) -> bool:
+    """The final evidence of a stopped watch still proves the quiet period, just now.
+
+    A tester frame, gap or overflow after the resume came due shortens the final
+    segment; a stop that took long leaves the bus unobserved since its heartbeat.
+    """
+    start = evidence.stopped_segment_start
+    if evidence.alive or start is None or evidence.heartbeat is None:
+        return False
+    if evidence.last_tester is not None and evidence.last_tester > start:
+        start = evidence.last_tester
+    return (evidence.heartbeat - start >= QUIET_SECONDS
+            and 0.0 <= now - evidence.heartbeat <= OBSERVATION_GAP_SECONDS)
 
 
 def resume_due(record: PauseRecord, evidence: Evidence, now: float, *, running: bool) -> bool:
