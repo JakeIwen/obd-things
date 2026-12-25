@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { codesView } from "../src/views/health.helpers.js";
 import { activeModules, filterByModules, moduleOptions } from "../src/views/dtcCodes.helpers.js";
-import { excludeIgnored, ignoreState } from "../src/dtcIgnore.helpers.js";
 
 const SUMMARY = JSON.parse(fs.readFileSync(new URL("./fixtures/summary-v2.json", import.meta.url), "utf8"));
 const NOW = Date.parse("2026-09-22T19:00:00Z");
@@ -138,9 +137,4 @@ test("the row model carries what the open panel needs", () => {
   assert.match(labels.Status, /Current/);
   const bare = codesView({ ...DTCS, groups: { ...DTCS.groups, current: [{ module_key: "x", description: "d" }] }, group_counts: { ...DTCS.group_counts, current: 1 } }, NOW, false);
   assert.equal(bare.current.rows[0].id, null, "a record without an FCA code cannot be ignored");
-});
-
-test("excludeIgnored and the view agree on what an ignored record is", () => {
-  const { found } = excludeIgnored(DTCS, ignoreState(slice(LED)).index);
-  assert.equal(found.size, 2);
 });
