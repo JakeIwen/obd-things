@@ -314,6 +314,26 @@ def test_interrupted_deletion_is_finished_even_below_the_cap(disk):
     assert disk.names() == [f".deleting-{gone}", hour]
 
 
+def test_a_stranger_under_the_deletion_name_survives_repeated_runs(disk):
+    _hour, old = month(disk, "203001", 60, 5)
+    stranger = disk.root / f".deleting-{old}"
+    stranger.mkdir()
+    (stranger / "file").write_text("not ours")
+    before = disk.names()
+    assert [disk.run("--apply"), disk.run("--apply"), disk.run("--apply", cap=10**12)] == [2, 2, 0]
+    assert disk.names() == before and (stranger / "file").exists()
+
+
+def test_a_failed_rename_claims_nothing(disk):
+    _hour, old = month(disk, "203001", 60, 5)
+    with mock.patch.object(retention.os, "rename", side_effect=OSError("no")):
+        assert disk.run("--apply") == 2
+    stranger = disk.root / f".deleting-{old}"
+    stranger.mkdir()
+    assert disk.run("--apply", cap=10**12) == 0
+    assert {old, stranger.name} <= set(disk.names())
+
+
 def test_a_recording_in_use_is_not_deleted(disk):
     _hour, busy = month(disk, "203001", 60, 5)
     with capture.campaign_file_lock(disk.root / busy):

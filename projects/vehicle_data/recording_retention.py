@@ -146,10 +146,11 @@ def three_bus_seconds(recording: Path) -> float:
     """Time during which all three buses were recorded at once."""
     common = _bus_intervals(recording / BUSES[0])
     for bus in BUSES[1:]:
+        others = _bus_intervals(recording / bus)
         common = [
             (max(start, other_start), min(end, other_end))
             for start, end in common
-            for other_start, other_end in _bus_intervals(recording / bus)
+            for other_start, other_end in others
             if max(start, other_start) < min(end, other_end)
         ]
     return sum(end - start for start, end in common)
@@ -346,6 +347,8 @@ def finish_interrupted(root: Path, mount: Path, ledger: Ledger) -> None:
     unfinished = ledger.unfinished_deletions()
     for entry in sorted(os.scandir(root), key=lambda item: item.name):
         name = entry.name.removeprefix(DELETING)
+        if os.path.lexists(root / name):  # Never renamed, so this is something else.
+            continue
         if entry.name.startswith(DELETING) and NAME.fullmatch(name) and name in unfinished:
             _remove(Path(entry.path), mount)
             ledger.log("deleted", name)
@@ -357,11 +360,13 @@ def delete_recordings(
     """Delete in order.  A recording leaves the harvesters' view before its files go."""
     for recording in plan.delete:
         capture.require_writable_mount(recording.path, mount)
+        doomed = root / f"{DELETING}{recording.name}"
+        if os.path.lexists(doomed):  # Before logging, or the log would claim a stranger.
+            raise RetentionError(f"{doomed.name} already exists and is not ours; move it away")
         with capture.campaign_file_lock(recording.path):
             if not is_harvested(recording.path, harvest_dir):
                 raise RetentionError(f"{recording.name} changed since it was judged")
             ledger.log("deleting", recording.name, recording.bytes)
-            doomed = root / f"{DELETING}{recording.name}"
             os.rename(recording.path, doomed)
         _remove(doomed, mount)
         ledger.log("deleted", recording.name, recording.bytes)
