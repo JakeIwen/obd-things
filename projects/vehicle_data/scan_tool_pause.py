@@ -313,3 +313,9 @@ def note_outcome(record: PauseRecord, outcome: Outcome | Ineligible, wall: str) 
     record.original_detail = None
     record.last_outcome = outcome_text(outcome)
     record.last_outcome_at = wall
+
+
+def forget_outcome(record: PauseRecord) -> None:
+    """The last outcome no longer describes the current engine run or launch."""
+    record.last_outcome = None
+    record.last_outcome_at = None

@@ -426,6 +426,47 @@ class ScanToolPauseBrokerTests(PauseCase):
         self.assertEqual(len(self.watches), 1)  # and nothing watches again
         self.assertFalse(self.watches[0].alive)
 
+    def test_a_new_run_does_not_show_the_previous_outcome(self):
+        broker = self.broker(MALFORMED)
+        self.cycle(broker)
+        self.cycle(broker, 15.0)
+        self.assertEqual(self.control.status()["last_outcome"], "not_scan_tool")
+        self.stop_engine(broker)
+        self.cycle(broker)
+        self.assertIsNone(self.active_status(broker)[pause.STATUS_KEY]["last_outcome"])
+        broker._passive_engine_evidence = "running"
+        shown = []
+        self.active.before_return = lambda: shown.append(
+            self.active_status(broker)[pause.STATUS_KEY])
+        self.cycle(broker)  # a healthy launch: what the status says while the helper runs
+        self.assertEqual((shown[0]["state"], shown[0]["last_outcome"]), ("none", None))
+
+    def test_a_run_after_a_stop_that_ended_a_pause_does_not_show_it(self):
+        broker = self.paused(self.broker())
+        self.stop_engine(broker)
+        self.cycle(broker)
+        self.assertEqual(self.active_status(broker)[pause.STATUS_KEY]["last_outcome"],
+                         "engine_stopped")  # what the parked page shows
+        broker._passive_engine_evidence = "running"
+        shown = []
+        self.active.before_return = lambda: shown.append(
+            self.active_status(broker)[pause.STATUS_KEY])
+        self.cycle(broker)
+        self.assertEqual((shown[0]["state"], shown[0]["last_outcome"]), ("none", None))
+
+    def test_the_status_during_a_resumed_run_names_the_resume(self):
+        broker = self.paused(self.broker())
+        shown = []
+        self.active.before_return = lambda: shown.append(
+            self.active_status(broker)[pause.STATUS_KEY])
+        self.cycle(broker, 61.0)
+        self.assertEqual((shown[0]["state"], shown[0]["last_outcome"], shown[0]["resumes"]),
+                         ("none", "resumed", 1))
+        self.stop_engine(broker)
+        self.cycle(broker)
+        status = self.active_status(broker)[pause.STATUS_KEY]
+        self.assertEqual((status["last_outcome"], status["resumes"]), (None, 0))
+
     def test_bcan_latch_makes_the_end_ineligible(self):
         broker = self.broker(auxiliary=TeardownSupervisor(FAILED_AUXILIARY))
         self.cycle(broker)

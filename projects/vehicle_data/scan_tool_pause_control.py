@@ -97,8 +97,13 @@ class ScanToolPauseControl:
     # Helper ends -----------------------------------------------------------
 
     def note_launch(self, radar_marker) -> None:
-        """A C-CAN claim succeeded: remember the radar marker; forget the last auxiliary end."""
+        """A C-CAN claim succeeded: remember the radar marker; forget the last ends.
+
+        The last outcome explains why the helper is off, so it ends with a launch
+        (``commit_resume`` then records the launch's own ``resumed``).
+        """
         with self._lock:
+            pause.forget_outcome(self._record)
             self._record.radar_at_claim = radar_marker
             self._record.auxiliary_resumable = False
             self._record.auxiliary_reason = None
@@ -294,6 +299,8 @@ class ScanToolPauseControl:
         else:
             self._stop_watch()
         with self._lock:
+            if self._record.last_outcome != Outcome.ENGINE_STOPPED:
+                pause.forget_outcome(self._record)
             if stop_observed:
                 self._record.resumes = 0
         return True

@@ -3216,17 +3216,22 @@ class TelemetryBroker:
             admitted=lambda: not (self._collector_stop.is_set() or self._any_drive_restoration_latched()))
 
     def _apply_scan_tool_launch(self, resume: scan_tool_pause_control.ConfirmedResume | None) -> None:
-        """The C-CAN launch is claimed: lift a confirmed resume's blocks and count it."""
-        if resume is None:
+        """The C-CAN launch is claimed: lift a confirmed resume's blocks and count it.
+
+        Every launch republishes the pause status, because the collector now stays in
+        the helper's run and would otherwise show the last cycle's for all of it.
+        """
+        if (control := self.scan_tool_pause) is None:
             return
-        control = self.scan_tool_pause
-        control.commit_resume()
+        if resume is not None:
+            control.commit_resume()
         status = control.status()
         with self._lock:
-            self._active_drive_blocked_reason = self._active_drive_blocked_detail = None
-            left = resume.auxiliary_reason
-            if left is not None and self._auxiliary_drive_blocked_reason == left:
-                self._auxiliary_drive_blocked_reason = self._auxiliary_drive_blocked_detail = None
+            if resume is not None:
+                self._active_drive_blocked_reason = self._active_drive_blocked_detail = None
+                left = resume.auxiliary_reason
+                if left is not None and self._auxiliary_drive_blocked_reason == left:
+                    self._auxiliary_drive_blocked_reason = self._auxiliary_drive_blocked_detail = None
             self._active_drive[scan_tool_pause_control.STATUS_KEY] = status
 
     def _show_scan_tool_pause(self) -> bool:

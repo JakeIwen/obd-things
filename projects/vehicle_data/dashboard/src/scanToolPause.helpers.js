@@ -42,6 +42,7 @@ function outcomeText(p, nowMs) {
   const used = num(p.resumes);
   switch (name) {
     case "resumed":
+      if (used === 0) return null; // the count was reset since: that resume was in an earlier run
       return { v: "Resumed" + time + (used !== null && limit !== null ? " (" + used + " of " + limit + " this engine run)" : ""), tone: "" };
     case "limit_reached":
       return { v: "Limit reached" + STAYS_OFF, tone: "amber" };

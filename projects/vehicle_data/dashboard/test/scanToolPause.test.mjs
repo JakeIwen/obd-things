@@ -51,6 +51,12 @@ test("every outcome has wording, in local time", () => {
   }
 });
 
+test("a resume from before the count was reset is not this engine run's", () => {
+  const t = "2026-11-24T00:23:00Z";
+  assert.equal(text({ resumes: 0, last_outcome: "resumed", last_outcome_at: t }), "None this engine run");
+  assert.equal(text({ resumes: 1, last_outcome: "resumed", last_outcome_at: t }), "Resumed 5:23 pm (1 of 3 this engine run)");
+});
+
 test("every ineligible fact reads as words", () => {
   for (const fact of SCAN_TOOL_PAUSE.ineligible_facts) {
     const v = text({ last_outcome: "ineligible:" + fact });

@@ -157,7 +157,7 @@ def test_cap_of_three_then_limit_reached_without_a_watch():
     assert control.status()["resumes"] == 3
     assert not control.on_active_end(ENDED, **FACTS)
     assert control.end_engine_run(stop_observed=True)
-    assert control.status()["resumes"] == 0
+    assert control.status()["resumes"] == 0 and control.status()["last_outcome"] is None
     assert control.on_active_end(ENDED, **FACTS)
 
 
@@ -327,6 +327,14 @@ def test_losing_sight_of_the_engine_leaves_a_check_or_a_pause_alone():
     settle(control, "malformed_response")
     assert not control.end_engine_run(stop_observed=False)
     assert control.status()["state"] == "paused" and watches[0].alive
+
+
+def test_a_launch_ends_the_previous_outcome():
+    control, _clock, _journal, _watches = make()
+    assert not control.on_active_end(ENDED, **{**FACTS, "hold_active": True})
+    assert control.status()["last_outcome"] == "ineligible:hold_active"
+    control.note_launch((0, False))
+    assert control.status()["last_outcome"] is None and control.status()["last_outcome_at"] is None
 
 
 def test_latch_reverts_a_pause_and_a_changed_reason_abandons():
