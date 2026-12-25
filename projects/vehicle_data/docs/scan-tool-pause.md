@@ -5,7 +5,7 @@ run, the Pi's drive helpers stand down and polling stays off for the rest of the
 broker flag `--enable-scan-tool-resume` on, the broker recognizes that stand-down as a pause,
 waits until no tester request has been seen for a quiet period, and relaunches both helpers in
 the same engine run, with no broker restart and no engine stop. The flag is off by default in the
-broker and on in the tracked `van-telemetry.service` unit. With it off, nothing here runs and the
+broker; "Activation and rollback" says whether the tracked unit passes it. With it off, nothing here runs and the
 behaviour is the drive-long block described in the vehicle-data README ("A scan tool on the PCM
 stands the helper down").
 
@@ -114,15 +114,29 @@ shutting down or a restoration latch has appeared while the watch was stopping.
 ### Losing sight of the engine
 
 Missing RPM evidence is not an engine stop: a USB outage or another bus owner causes it with the
-engine running and the scan tool still talking. Without a pause, five cycles in a row without RPM
-evidence clear the ordinary blocks. They do not end a check or a pause, do not clear its blocks and
-never reset the count.
+engine running and the scan tool still talking. Five cycles in a row without RPM evidence clear an
+ordinary block. They do not end a check or a pause, never reset the count, and do not clear a block
+that a scan tool may have caused. That is the block of any stand-down (one of the four
+relaunch-blocking reasons) once a tester request has been seen since the last observed engine stop,
+unless the watch then saw no request in its check:
+
+| How the check or pause ended | Do five cycles without RPM evidence clear the block? |
+| --- | --- |
+| `limit_reached` | never: three pauses came before it |
+| `abandoned` | not after a pause, or when the watch had seen a request; else yes |
+| `not_scan_tool` | yes, unless a request came after the classification window |
+| `unobserved`, `ineligible:<fact>` | yes, unless a request was seen earlier in the run (or, for `unobserved`, after the deadline) |
+| no check (any other helper end, such as `engine_not_running`) | yes |
+
+`resumed` and `engine_stopped` leave no block. An observed stop or a broker restart clears every
+block.
 
 So when an engine stop is seen only as missing evidence, a pause survives the stop. The watch keeps
 observing while the van is parked, and the pause carries into the next engine run: polling resumes
 once the engine runs and `quiet_seconds` of continuous quiet have been observed (quiet observed
 while parked counts), and that resume uses one of the `resume_limit`. The count is not replenished
-until a stop is observed or the broker restarts; past the limit it is the drive-long block. A parked
+until a stop is observed or the broker restarts; past the limit the helpers stay off, into the next
+engine run too, until one of those happens. A parked
 pause shows `active_drive` idle, listen-only and `engine_not_running`, with
 `scan_tool_pause.state` still `paused`. It holds only the shared passive turn and leases that the
 display receiver also holds, so it blocks neither the parked `restart_broker`, a wake nor the
@@ -205,7 +219,9 @@ talks to the PCM, one more stand-down.
 The flag `--enable-scan-tool-resume` is off by default in the broker. It is **enabled**: the tracked
 `systemd/van-telemetry.service` unit passes it (owner go-ahead 2026-12-25). With the flag off there
 is no control object, no watch thread or socket and no status key, and the behaviour is the
-drive-long block. A broker that does not know the flag fails argument parsing and does not start, so
+drive-long block. One difference from the broker before this feature applies with the flag off too:
+the B-CAN helper also stops as soon as the broker starts shutting down, not only once the C-CAN
+helper has ended. A broker that does not know the flag fails argument parsing and does not start, so
 the unit that carries it is installed only once the code that knows it is in the Pi checkout. The
 helpers and the helper/broker event protocol know nothing of the flag, so they need no handshake.
 
@@ -257,26 +273,30 @@ Run these on the Pi, from an owner-authorized shell, with the reviewed revision 
    helpers have relaunched.
 
 To switch it off, revert the activation commit, which takes the flag out of the tracked unit together
-with the unit test that expects it. The revert conflicts in this page only; keep the page and change
-"enabled" at the top of this section:
+with the unit test that expects it. The revert conflicts in this page only; these commands keep the
+page and correct its one line that says the flag is on:
 
 ```sh
 git revert --no-commit "$(git log -1 --format=%H --grep='^Activate the scan-tool pause')"
 git checkout --ours projects/vehicle_data/docs/scan-tool-pause.md
+perl -0pi -e 's/It is \*\*enabled\*\*: the tracked\n(`systemd\S+ unit) passes it \([^)]*\)\./It is **not enabled**: the tracked\n$1 does not pass it./' projects/vehicle_data/docs/scan-tool-pause.md
+grep '^The flag.*not enabled' projects/vehicle_data/docs/scan-tool-pause.md
 git add projects/vehicle_data/docs/scan-tool-pause.md
 git commit
 ```
 
-Check that revision out on the Pi, then repeat step 2 (expect `0`) and the parked restart of step 3.
+The `git revert` line reports the conflict; the `grep` must print the corrected line. Check that revision out on the Pi, then repeat step 2 (expect `0`) and the parked restart of step 3.
 `scan_tool_pause` is then absent from `/v1/status`.
 
 To roll the code back as well, do that first, then revert the feature commits, restart again and
 rebuild the dashboard. Never start an older broker while the installed unit still carries the flag.
 
-The pause state is memory only. The one thing the watch writes is the metadata line every shared
-lease appends to the observer lock files in `tmp/locks/`: four short lines per attempt, one attempt
-for an undisturbed watch and at most one every `failure_retry_seconds` while a fault lasts. The next
-exclusive owner of each lock empties its file, so there is nothing to clean up.
+The pause state is memory only. The watch itself writes nothing, but taking its shared lease appends
+metadata to the observer lock files in `tmp/locks/`: up to four short lines per attempt. An
+undisturbed watch takes the lease once. After a failure it waits `failure_retry_seconds` before the
+next attempt; after yielding to an active owner it tries again within `receive_timeout_seconds`.
+Those shared lock files grow until an exclusive owner of the same lock empties them, which is
+already so for the display receiver's leases. Nothing needs cleaning up for a rollback.
 
 After the resume limit, or with the flag off, `s restart_broker --while-running` is the manual way
 to bring polling back without an engine stop.
@@ -333,6 +353,7 @@ and the dashboard's `test/scanToolPause.test.mjs`.
 
 - Offline: the whole suite covers the rules, the watch, the control and the broker wiring, and
   replays the 2026-11-23 session. With the flag off, `tests/broker_pure_oracle.py` output is
-  byte-identical to the broker without this feature.
+  byte-identical to the broker without this feature; it does not cover the shutdown difference named
+  under "Activation and rollback".
 - On the vehicle: **not done**. The AlfaOBD connect and disconnect check above has not been run, so
   no pause or automatic resume has been observed on the van.
