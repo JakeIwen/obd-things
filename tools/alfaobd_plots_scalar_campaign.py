@@ -1131,6 +1131,10 @@ def require_execution_ready(plan: ScalarPlan) -> None:
         )
 
 
+# Scalar-scan scaffold: unreachable from the CLI, kept on purpose to resolve future
+# ambiguities and gauges that fixed polling order cannot separate. See
+# projects/ecu_mapping/README.md, "Keep the disabled one-at-a-time scaffold".
+
 def _catalog_page_start(
     inventory: CatalogInventory,
     page: DialogPage,
