@@ -106,6 +106,16 @@ def test_undelivered_alert_is_retried_later_without_stopping(tmp_path, capsys):
     assert notify.call_count == 2
 
 
+def test_failed_early_warning_does_not_delay_the_pause_alert(tmp_path):
+    notify = mock.Mock(side_effect=RuntimeError("ntfy down"))
+    free = {"bytes": 22 * GIB}
+    storage = gate(tmp_path, free, notify)
+    look(storage)
+    free["bytes"] = 20 * GIB
+    look(storage)
+    assert [call.args[0] for call in notify.call_args_list][1:] == ["Drive recorder paused"]
+
+
 def test_restart_does_not_repeat_an_alert_but_a_new_episode_does(tmp_path):
     notify = mock.Mock()
     look(gate(tmp_path, {"bytes": 22 * GIB}, notify))

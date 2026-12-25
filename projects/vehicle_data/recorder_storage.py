@@ -66,7 +66,7 @@ class StorageGate:
         self.monotonic = monotonic
         self._blocked_detail: str | None = None
         self._announced = self._load_announced()
-        self._retry_at = 0.0
+        self._retry_at: dict[str, float] = {}
 
     def blocked_detail(self) -> str | None:
         """Why no drive can be recorded now, worded once per episode; else None."""
@@ -118,13 +118,13 @@ class StorageGate:
         if (
             self.notify is None
             or level in self._announced
-            or self.monotonic() < self._retry_at
+            or self.monotonic() < self._retry_at.get(level, 0.0)
         ):
             return
         try:
             self.notify(title, reason, action)
         except Exception as exc:  # An undelivered alert must never stop recording.
-            self._retry_at = self.monotonic() + NOTIFY_RETRY_SECONDS
+            self._retry_at[level] = self.monotonic() + NOTIFY_RETRY_SECONDS
             print(f"{utc_now()} storage alert not delivered: {exc}", flush=True)
             return
         # A paused recorder needs no second, milder message about the same disk.
