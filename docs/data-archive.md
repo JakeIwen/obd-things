@@ -6,7 +6,8 @@ anything under either `tmp/` tree tracked or backed up.
 
 ## Retention rules
 
-- Preserve raw data that required this van, a drive, an engine start, an ignition cycle, a
+- Automatic drive recordings follow "Drive recording retention" below. Otherwise,
+  preserve raw data that required this van, a drive, an engine start, an ignition cycle, a
   controlled physical action, AlfaOBD, or a live diagnostic exchange. Promote only reviewed,
   redacted evidence subsets into git.
 - Keep active locks/service state, small inventories, current benchmark inputs, executable ECU
@@ -96,6 +97,39 @@ AGENTS.md "Safe automated suite" describes. Validate the units with
 `systemd-analyze verify` before installation. The backend remains responsible
 for its own deletion and concurrency tests.
 
+## Drive recording retention
+
+Owner policy (Jacob, 2026-12-25). `projects/vehicle_data/recording_retention.py` keeps the automatic
+drive recordings under `/mnt/EXFAT512/obd-things/tmp/captures/three_bus_drive/broker-drive/` at or
+below **42 GB** (decimal, allocated size). Over the cap it deletes the oldest recordings first. It never
+deletes:
+
+- a recording cited in a tracked file, in an untracked file that git does not ignore, or in a note
+  under `.agent/`. Whole names, bare timestamps and shortened names (`broker-drive-20260925T02*`) count;
+  a range does not, so list its members in [recording-retention-pins.md](recording-retention-pins.md);
+- the **monthly hour**: the longest drives of each van-local month, by the time all three buses were
+  recorded, until they reach an hour. Drives stay whole, and a month with less than an hour keeps
+  everything;
+- a recording younger than 30 days, one with a chunk that `van_scan_harvest` has not read, or one it
+  cannot read;
+- anything else in that folder, and every manual capture elsewhere.
+
+Protected recordings count toward the cap. `van-recording-retention.timer` runs it hourly. Preview it
+with `python3 -m projects.vehicle_data.recording_retention`; `--preview-cap-gb 10` shows the plan for
+another cap, and only `--apply` deletes. Exit 1 means the cap cannot be met because everything left is
+protected; exit 2 means it refused to act, for example because the citation search failed.
+
+`broker-drive-retention/` beside the recordings holds `kept.json` (cited recordings and closed months'
+picks, kept from then on even if a citation disappears; remove an entry by hand to release it) and
+`deleted.jsonl`. A recording is renamed to `.deleting-<name>` before its files go, and an interrupted
+deletion is finished by the next run.
+
+`cruise_harvest` needs no check of its own: it only looks at the last 20 trips, and a deletion means that
+more than 30 GB of newer drives, roughly 150 hours, exist.
+
+At 4 GB a month (September to November 2026) the first deletion falls around July 2027. Turn it off with
+`sudo systemctl disable --now van-recording-retention.timer`.
+
 ## Storage review policy
 
 Treat **6 GiB local `tmp/` usage as a review trigger**, not a deletion quota.
@@ -108,7 +142,8 @@ EXFAT space separately. Never use a whole-tree age deletion command.
 | Data class | Policy |
 | --- | --- |
 | Completed compute history | 2 GiB cap; at most 30 days for either outcome, with citation/dependency protection above. Checked hourly. |
-| Raw CAN, AlfaOBD inputs, inventories, owner references | No automatic deletion. Preserve canonical inputs; archive completed large files only after mount/space checks and hash verification. |
+| Automatic drive recordings (`captures/three_bus_drive/broker-drive/`) | 42 GB cap, oldest first, with protections; see "Drive recording retention". |
+| Other raw CAN, AlfaOBD inputs, inventories, owner references | No automatic deletion. Preserve canonical inputs; archive completed large files only after mount/space checks and hash verification. |
 | Replay databases, extracted arrays, build copies | Review after the workstream ends or after 30 days idle. Remove only after confirming retained source and reproducible command; preserve named oracle fixtures and SQLite WAL/SHM sets. |
 | Browser/Python environments | Review after 30 days unused. Reinstallable, but keep any runtime used by an active workstream; do not repeatedly remove a shared runtime between jobs. |
 | Locks, active captures, live service state/history | Excluded. Do not unlink a live lock or change historian retention to meet the scratch-data budget. |

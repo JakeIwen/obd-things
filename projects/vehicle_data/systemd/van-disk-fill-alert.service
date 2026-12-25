@@ -1,0 +1,27 @@
+[Unit]
+Description=Alert the owner at every GB when the recording disk is nearly full
+Documentation=file:///home/pi/dev/obd-things/projects/vehicle_data/README.md
+After=local-fs.target network.target
+RequiresMountsFor=/mnt/EXFAT512
+ConditionPathIsMountPoint=/mnt/EXFAT512
+
+[Service]
+Type=oneshot
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/dev/obd-things
+ExecStart=/usr/bin/python3 -m projects.vehicle_data.disk_fill_alerts --ntfy-topic van-telemetry
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=256M
+TimeoutStartSec=6min
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/mnt/EXFAT512
+# Its state file, and ntfy-send's queue for when the server does not answer.
+ReadWritePaths=/home/pi/dev/obd-things/tmp/vehicle_data /var/spool/ntfy-send
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+NoNewPrivileges=true

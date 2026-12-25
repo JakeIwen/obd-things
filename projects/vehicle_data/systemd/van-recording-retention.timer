@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly enforcement of the drive recording size cap
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+Unit=van-recording-retention.service
+
+[Install]
+WantedBy=timers.target

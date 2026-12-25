@@ -31,12 +31,6 @@ def gate(tmp_path, free, notify=None, **options):
     )
 
 
-def look(storage):
-    """One idle pass of the daemon loop."""
-    if storage.blocked_detail() is None:
-        storage.warn_if_low()
-
-
 def test_start_line_sits_above_the_soft_floor(tmp_path):
     free = {"bytes": 21 * GIB}
     storage = gate(tmp_path, free)
@@ -45,28 +39,15 @@ def test_start_line_sits_above_the_soft_floor(tmp_path):
     assert storage.blocked_detail() is None
 
 
-def test_each_level_alerts_once_until_space_is_really_back(tmp_path):
+def test_pause_alerts_once_until_space_is_really_back(tmp_path):
     notify = mock.Mock()
     free = {"bytes": 30 * GIB}
     storage = gate(tmp_path, free, notify)
-    titles = lambda: [call.args[0] for call in notify.call_args_list]
-
-    look(storage)
-    assert titles() == []
-    for level in (22 * GIB, 22 * GIB, 23 * GIB + 1, 22 * GIB):
-        free["bytes"] = level
-        look(storage)
-    assert titles() == ["Drive recorder disk is filling up"]
-    for level in (20 * GIB, 19 * GIB, 22 * GIB, 20 * GIB):
-        free["bytes"] = level
-        look(storage)
-    assert titles()[1:] == ["Drive recorder paused"]
-    free["bytes"] = 40 * GIB
-    look(storage)
-    free["bytes"] = 20 * GIB
-    look(storage)
-    # Straight to paused: the milder warning adds nothing.
-    assert titles()[2:] == ["Drive recorder paused"]
+    for level, alerts in ((30, 0), (21, 1), (20, 1), (22, 1), (20, 1), (23, 1), (20, 2)):
+        free["bytes"] = level * GIB
+        storage.blocked_detail()
+        assert notify.call_count == alerts, level
+    assert {call.args[0] for call in notify.call_args_list} == {"Drive recorder paused"}
 
 
 def test_detail_is_stable_while_free_space_drifts(tmp_path):
@@ -83,7 +64,6 @@ def test_unmounted_disk_is_left_to_the_mount_check(tmp_path):
     storage = gate(
         tmp_path, {"bytes": 0}, notify, mount_check=capture.require_writable_mount
     )
-    look(storage)
     assert storage.blocked_detail() is None
     notify.assert_not_called()
 
@@ -106,23 +86,13 @@ def test_undelivered_alert_is_retried_later_without_stopping(tmp_path, capsys):
     assert notify.call_count == 2
 
 
-def test_failed_early_warning_does_not_delay_the_pause_alert(tmp_path):
-    notify = mock.Mock(side_effect=RuntimeError("ntfy down"))
-    free = {"bytes": 22 * GIB}
-    storage = gate(tmp_path, free, notify)
-    look(storage)
-    free["bytes"] = 20 * GIB
-    look(storage)
-    assert [call.args[0] for call in notify.call_args_list][1:] == ["Drive recorder paused"]
-
-
 def test_restart_does_not_repeat_an_alert_but_a_new_episode_does(tmp_path):
     notify = mock.Mock()
-    look(gate(tmp_path, {"bytes": 22 * GIB}, notify))
-    look(gate(tmp_path, {"bytes": 22 * GIB}, notify))
+    gate(tmp_path, {"bytes": 20 * GIB}, notify).blocked_detail()
+    gate(tmp_path, {"bytes": 20 * GIB}, notify).blocked_detail()
     assert notify.call_count == 1
-    look(gate(tmp_path, {"bytes": 40 * GIB}, notify))
-    look(gate(tmp_path, {"bytes": 22 * GIB}, notify))
+    gate(tmp_path, {"bytes": 40 * GIB}, notify).blocked_detail()
+    gate(tmp_path, {"bytes": 20 * GIB}, notify).blocked_detail()
     assert notify.call_count == 2
 
 
@@ -130,7 +100,7 @@ def test_damaged_alert_record_is_treated_as_empty(tmp_path):
     for content in ("", "[]", '{"announced": 3}'):
         (tmp_path / "alerts.json").write_text(content)
         notify = mock.Mock()
-        look(gate(tmp_path, {"bytes": 20 * GIB}, notify))
+        gate(tmp_path, {"bytes": 20 * GIB}, notify).blocked_detail()
         notify.assert_called_once()
 
 
@@ -195,6 +165,6 @@ def test_installed_unit_sets_the_floors_and_both_alerts():
     values = dict(line.split("=", 1) for line in lines if "=" in line)
     argv = shlex.split(values["ExecStart"])
     args = drive_recorder.build_parser().parse_args(argv[3:])
-    assert drive_recorder.validate_args(args) == POLICY
+    assert drive_recorder.validate_args(args) == capture.DiskPolicy(2 * GIB, 1 * GIB)
     assert args.storage_alert_ntfy_topic == "van-telemetry"
     assert (UNITS / values["OnFailure"]).is_file()

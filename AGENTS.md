@@ -536,8 +536,14 @@ hub chain cannot take the CAN adapters' hub down with it; contract, evidence and
 `tests/test_usb2_disk_hub_off.py` runs the watcher against a scratch sysfs tree.
 
 `projects/vehicle_data/recorder_storage.py` is the drive recorder's free-space gate: it waits out a
-full EXFAT disk (state `storage_low`) and sends the low-space alerts; `van-drive-recorder-failed.service`
-alerts when systemd gives up. Floors and recovery: vehicle-data README section "Low disk space".
+full EXFAT disk (state `storage_low`) and sends one alert; `van-drive-recorder-failed.service`
+alerts when systemd gives up. `disk_fill_alerts.py` alerts at every GB below 16 GB free and names what
+grew. Floors and recovery: vehicle-data README section "Low disk space".
+`recording_retention.py` deletes the oldest automatic drive recordings above 42 GB, except cited ones and
+an hour per month; [`docs/data-archive.md`](docs/data-archive.md) section "Drive recording retention" is the
+contract. A recording that is evidence must be named in full in a tracked file (or in
+`docs/recording-retention-pins.md`) to be safe.
+`ntfy-sink.conf` makes the host's `ntfy-send` honour the caller's network limit (`notifications.py`).
 
 `projects/vehicle_data/van_scan_cache.py` validates the harvested van-scan cache;
 `dtc_cache_validation.py` holds what it shares with the parked-cache validator,
@@ -703,6 +709,8 @@ caller has retired, with owner/callers/retirement stated in the wrapper header.
 | `projects/vehicle_data/web_v2.py` | Both van-telemetry-web listeners | Dashboard static serving and web.py /v1 API |
 | `projects/vehicle_data/restart_broker.py` | Owner/agent CLI (`s restart_broker`) | Guarded `van-telemetry.service` restart: parked by default, `--while-running` through the helper hold |
 | `projects/vehicle_data/drive_recorder.py` | van-drive-recorder.service | Receive-only broker drive recording |
+| `projects/vehicle_data/recording_retention.py` | van-recording-retention.service | Drive recording size cap: the only deleter of recordings |
+| `projects/vehicle_data/disk_fill_alerts.py` | van-disk-fill-alert.service | Free-space alerts for the recording disk |
 | `projects/vehicle_data/active_drive.py` | Broker drive_helper_launch | C-CAN active-drive helper |
 | `projects/vehicle_data/bcan_auxiliary.py` | Broker drive_helper_launch | B-CAN auxiliary helper |
 | `projects/vehicle_data/cop_can_wake.py` | van-cop-can-wake.service | Fixed wake supervisor |

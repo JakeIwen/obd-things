@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the recording disk's free space every five minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+Unit=van-disk-fill-alert.service
+
+[Install]
+WantedBy=timers.target

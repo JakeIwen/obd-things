@@ -1,14 +1,13 @@
 """Free-space gate of the drive recorder between drives.
 
-Low disk space is a condition to wait out, not a crash: the recorder fills its
-own disk, so exiting on it made every later drive fail until systemd gave up,
-with nobody told.  ``StorageGate`` keeps the daemon waiting, says so by phone
-once per episode, and lets it resume by itself when space returns.  It warns
-earlier too, while drives still record.  The episode is kept in a small file,
-so restarting the service does not repeat an alert.
+Low disk space is a condition to wait out, not a crash: exiting on it made every
+later drive fail until systemd gave up, with nobody told.  ``StorageGate`` keeps
+the daemon waiting, says so by phone once per episode, and lets it resume by
+itself when space returns.  The episode is kept in a small file, so restarting
+the service does not repeat an alert.
 
-This module only reads free space.  It never deletes a recording: raw vehicle
-captures have no automatic deletion (docs/data-archive.md).
+This module only reads free space.  ``disk_fill_alerts`` warns earlier, at every
+GB, and ``recording_retention`` keeps the recordings under their size cap.
 """
 
 from __future__ import annotations
@@ -27,13 +26,11 @@ GIB = 1024**3
 # A drive starts only with this much above the soft floor, because crossing the
 # floor mid-drive ends all three buses.  A 2.5-hour drive wrote 0.5 GiB.
 START_HEADROOM_BYTES = 1 * GIB
-# Warn while this much is left above the start line: about three weeks of driving.
-LOW_SPACE_BYTES = 2 * GIB
-# Space must clear the warning line by this much before a new episode can alert.
+# Space must clear the start line by this much before a new episode can alert.
 REARM_BYTES = 1 * GIB
 
-# The host helper gives the server 10 s, then queues the message on disk and
-# succeeds.  Killing it earlier would lose the alert.
+# The host helper queues the message on disk when the server does not answer.
+# Killing it earlier would lose the alert, and nothing is recording meanwhile.
 NOTIFY_TIMEOUT_SECONDS = 30.0
 NOTIFY_RETRY_SECONDS = 600.0
 
@@ -58,7 +55,6 @@ class StorageGate:
         self.out_root = out_root
         self.required_mount = required_mount
         self.start_bytes = policy.soft_free_bytes + START_HEADROOM_BYTES
-        self.warn_bytes = self.start_bytes + LOW_SPACE_BYTES
         self.episode_path = episode_path
         self.notify = notify
         self.mount_check = mount_check
@@ -66,15 +62,15 @@ class StorageGate:
         self.monotonic = monotonic
         self._blocked_detail: str | None = None
         self._announced = self._load_announced()
-        self._retry_at: dict[str, float] = {}
+        self._retry_at = 0.0
 
     def blocked_detail(self) -> str | None:
         """Why no drive can be recorded now, worded once per episode; else None."""
         free = self._free_bytes()
         if free is None or free > self.start_bytes:
             self._blocked_detail = None
-            if free is not None and free > self.warn_bytes + REARM_BYTES:
-                self._set_announced(set())
+            if free is not None and free > self.start_bytes + REARM_BYTES:
+                self._set_announced(False)
             return None
         if self._blocked_detail is None:
             self._blocked_detail = (
@@ -82,25 +78,12 @@ class StorageGate:
                 f"a drive needs more than {self.start_bytes / GIB:.1f} GiB"
             )
         self._announce(
-            "blocked",
             "Drive recorder paused",
             f"Drives are not being recorded: {free / GIB:.1f} GiB free, "
             f"needs {self.start_bytes / GIB:.1f} GiB",
             "Free space on EXFAT512; recording resumes by itself",
         )
         return self._blocked_detail
-
-    def warn_if_low(self) -> None:
-        """Early warning.  Call it only between drives: delivery can take seconds."""
-        free = self._free_bytes()
-        if free is not None and self.start_bytes < free <= self.warn_bytes:
-            self._announce(
-                "low",
-                "Drive recorder disk is filling up",
-                f"{(free - self.start_bytes) / GIB:.1f} GiB left before drives "
-                "stop being recorded",
-                "Free space on EXFAT512",
-            )
 
     def _free_bytes(self) -> int | None:
         """Free space on the recording disk, or None for the recorder's own checks.
@@ -114,35 +97,37 @@ class StorageGate:
         except (OSError, capture.CaptureError):
             return None
 
-    def _announce(self, level: str, title: str, reason: str, action: str) -> None:
+    def _announce(self, title: str, reason: str, action: str) -> None:
         if (
             self.notify is None
-            or level in self._announced
-            or self.monotonic() < self._retry_at.get(level, 0.0)
+            or self._announced
+            or self.monotonic() < self._retry_at
         ):
             return
         try:
             self.notify(title, reason, action)
         except Exception as exc:  # An undelivered alert must never stop recording.
-            self._retry_at[level] = self.monotonic() + NOTIFY_RETRY_SECONDS
+            self._retry_at = self.monotonic() + NOTIFY_RETRY_SECONDS
             print(f"{utc_now()} storage alert not delivered: {exc}", flush=True)
             return
-        # A paused recorder needs no second, milder message about the same disk.
-        self._set_announced(self._announced | {level, "low"})
+        self._set_announced(True)
 
-    def _load_announced(self) -> set[str]:
+    def _load_announced(self) -> bool:
         try:
-            levels = json.loads(self.episode_path.read_text(encoding="utf-8"))["announced"]
-            return {level for level in levels if isinstance(level, str)}
+            return "blocked" in json.loads(
+                self.episode_path.read_text(encoding="utf-8")
+            )["announced"]
         except (OSError, ValueError, KeyError, TypeError):
-            return set()
+            return False
 
-    def _set_announced(self, levels: set[str]) -> None:
-        if levels == self._announced:
+    def _set_announced(self, announced: bool) -> None:
+        if announced == self._announced:
             return
-        self._announced = levels
+        self._announced = announced
         try:
-            capture.atomic_write_json(self.episode_path, {"announced": sorted(levels)})
+            capture.atomic_write_json(
+                self.episode_path, {"announced": ["blocked"] if announced else []}
+            )
         except OSError as exc:
             print(f"{utc_now()} storage alert record not saved: {exc}", flush=True)
 

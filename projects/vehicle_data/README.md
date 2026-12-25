@@ -1352,20 +1352,23 @@ operational state is `tmp/vehicle_data/drive-recorder-state.json`.
 
 #### Low disk space
 
-The recorder fills its own disk (about 3.5 GB a month) and nothing deletes
-recordings, so low space is an expected state, not a fault.
-`recorder_storage.py` gates every drive:
+The recordings are capped at 42 GB by `recording_retention.py`
+([policy](../../docs/data-archive.md#drive-recording-retention)), but other data on EXFAT512 can still
+fill the disk. That is an expected state, not a fault:
 
-- A drive starts only with more than the soft floor plus 1 GiB free. Below
-  that the daemon stays up with state `storage_low`, checks every 10 seconds
-  and records again by itself once space returns.
-- It sends one ntfy (`--storage-alert-ntfy-topic`) when less than 2 GiB is left
-  above that line, about three weeks ahead, and one when recording pauses. A
-  new episode needs space to rise 1 GiB above the warning line first.
-  `tmp/vehicle_data/drive-recorder-storage-alerts.json` remembers what was sent
-  across restarts; an undelivered alert is retried every 10 minutes.
-- The unit passes `--soft-free-gib 20 --hard-free-gib 15`; the CLI defaults
-  stay 30/25. No drive starts in a reduced mode between the floors, because
+- `disk_fill_alerts.py` (`van-disk-fill-alert.timer`, every five minutes) sends one ntfy at each whole GB
+  of free space below 16 GB: 15, 14, and so on to 0. A drop of several GB sends one alert, for the level
+  reached. A level repeats only after space rose at least 2 GB above the last alert. Each alert names its
+  sender, the top-level folders that grew most in the past week and the recordings' size. The daily folder
+  sizes behind that and the last level sent are in `tmp/vehicle_data/disk-fill-alerts.json` (at most eight
+  days). An undelivered alert is tried again on the next run.
+- `recorder_storage.py` gates every drive. A drive starts only with more than the soft floor plus 1 GiB
+  free. Below that the daemon stays up with state `storage_low`, checks every 10 seconds, sends one ntfy
+  (`--storage-alert-ntfy-topic`) and records again by itself once space returns. A new episode needs space
+  to rise 1 GiB above that line first. `tmp/vehicle_data/drive-recorder-storage-alerts.json` remembers what
+  was sent across restarts.
+- The unit passes `--soft-free-gib 2 --hard-free-gib 1`, so drives record until about 3 GB is left; the CLI
+  defaults stay 30/25. No drive starts in a reduced mode between the floors, because
   `van_scan_harvest` and `cruise_harvest` need full C-CAN streams.
 - Any other fatal error exits 2. After five failures in five minutes systemd
   stops retrying and `van-drive-recorder-failed.service` (`OnFailure=`) sends an

@@ -1,0 +1,27 @@
+[Unit]
+Description=Keep automatic drive recordings under the owner's size cap
+Documentation=file:///home/pi/dev/obd-things/docs/data-archive.md
+After=local-fs.target
+RequiresMountsFor=/mnt/EXFAT512
+ConditionPathIsMountPoint=/mnt/EXFAT512
+
+[Service]
+Type=oneshot
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/dev/obd-things
+ExecStart=/usr/bin/python3 -m projects.vehicle_data.recording_retention --apply
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=256M
+TimeoutStartSec=30min
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+ProtectSystem=strict
+ProtectHome=read-only
+# The whole mount: the writable check reads the mount's own flags.
+ReadWritePaths=/mnt/EXFAT512
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+NoNewPrivileges=true
