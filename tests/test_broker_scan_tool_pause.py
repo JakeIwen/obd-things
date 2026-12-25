@@ -467,6 +467,40 @@ class ScanToolPauseBrokerTests(PauseCase):
         status = self.active_status(broker)[pause.STATUS_KEY]
         self.assertEqual((status["last_outcome"], status["resumes"]), (None, 0))
 
+    def test_the_control_is_never_called_under_the_broker_lock(self):
+        """The control's lock is a leaf: taking it inside the broker's would order the two."""
+        broker = self.broker(MALFORMED)
+        control, free = self.control, []
+
+        def lock_is_free():
+            taken = broker._lock.acquire(timeout=WAIT_SECONDS / 10)
+            if taken:
+                broker._lock.release()
+            free.append(taken)
+
+        class Checked:
+            def __getattr__(self, name):
+                value = getattr(control, name)
+                if not callable(value):
+                    return value
+
+                def call(*args, **kwargs):
+                    other = threading.Thread(target=lock_is_free)
+                    other.start()
+                    other.join()
+                    assert free[-1], f"{name} called under the broker lock"
+                    return value(*args, **kwargs)
+                return call
+        broker.scan_tool_pause = Checked()
+        self.cycle(broker)
+        self.cycle(broker)  # checking
+        self.add_tester_request()
+        self.cycle(broker)
+        self.cycle(broker, 61.0)  # resumed, and stood down again
+        self.stop_engine(broker)
+        broker.stop_collector(timeout=1.0)
+        self.assertGreater(len(free), 12)
+
     def test_bcan_latch_makes_the_end_ineligible(self):
         broker = self.broker(auxiliary=TeardownSupervisor(FAILED_AUXILIARY))
         self.cycle(broker)

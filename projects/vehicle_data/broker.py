@@ -3284,12 +3284,13 @@ class TelemetryBroker:
             f"{blocked_detail}; active-drive polling remains disabled until "
             "qualified passive evidence observes the engine stop"
         )
+        shown_detail = self._pause_detail(display_detail)
         with self._lock:
             self._active_drive.update(
                 {
                     "state": "blocked_until_engine_stop",
                     "reason": self._active_drive_blocked_reason,
-                    "detail": self._pause_detail(display_detail),
+                    "detail": shown_detail,
                     "interface_mode": "listen_only",
                 }
             )
