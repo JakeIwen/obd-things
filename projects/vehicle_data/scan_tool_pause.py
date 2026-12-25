@@ -35,6 +35,7 @@ OBSERVATION_GAP_SECONDS = LIMITS["observation_gap_seconds"]
 WATCH_STOP_SECONDS = LIMITS["watch_stop_seconds"]
 RECEIVE_TIMEOUT_SECONDS = LIMITS["receive_timeout_seconds"]
 ROUTE_RECHECK_SECONDS = LIMITS["route_recheck_seconds"]
+FAILURE_RETRY_SECONDS = LIMITS["failure_retry_seconds"]
 STATUS_KEY = VOCABULARY["status_key"]
 STATUS_FIELDS = tuple(VOCABULARY["status_fields"])
 

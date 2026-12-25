@@ -225,11 +225,15 @@ class ScanToolWatch:
     def run(self) -> None:
         try:
             while not self._stop.is_set():
+                retry = pause.RECEIVE_TIMEOUT_SECONDS
                 try:
                     with self.route(self.manager, C_CAN_ROLE) as route:
                         self._observe(route)
-                except Exception:  # fail closed: not observing, retry after the receive timeout
+                except Exception:  # fail closed: not observing
                     self.evidence.gap(self.monotonic())
-                self._stop.wait(pause.RECEIVE_TIMEOUT_SECONDS)
+                    # Every attempt appends to the observer lock files, and a pause can
+                    # last as long as the fault does.
+                    retry = pause.FAILURE_RETRY_SECONDS
+                self._stop.wait(retry)
         finally:
             self.evidence.end()

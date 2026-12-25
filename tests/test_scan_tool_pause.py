@@ -52,7 +52,7 @@ def test_vocabulary_round_trips_through_the_json():
         "classify_observed_seconds": 15, "classify_deadline_seconds": 45,
         "quiet_seconds": 60, "resume_limit": 3, "observation_gap_seconds": 2.0,
         "watch_stop_seconds": 2.0, "receive_timeout_seconds": 0.25,
-        "route_recheck_seconds": 1.0,
+        "route_recheck_seconds": 1.0, "failure_retry_seconds": 5.0,
     }
     view = pause.status_view(PauseRecord(), Evidence(), 0.0, datetime.now(timezone.utc))
     assert tuple(view) == tuple(data["status_fields"])

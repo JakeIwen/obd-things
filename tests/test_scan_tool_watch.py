@@ -351,6 +351,28 @@ def test_the_time_the_observation_was_enough_is_kept_across_gaps():
     assert evidence.snapshot(alive=True).first_tester_at == 40.5
 
 
+def test_failed_attempts_are_spaced_out_but_a_yield_is_retried_promptly():
+    waits = []
+
+    def run(**options):
+        waits.clear()
+        watch, _clock, log, _sockets, _checks = make_watch([TIMEOUT] * 9, **options)
+
+        def wait(timeout):
+            waits.append(timeout)
+            if len(waits) == 3:
+                watch._stop.set()
+        watch._stop.wait = wait
+        watch.run()
+        return log.leases
+    assert run(route_fails=lambda n: True) == 3
+    assert waits == [pause.FAILURE_RETRY_SECONDS] * 3
+    run(yield_at=lambda now: True)
+    assert waits == [pause.RECEIVE_TIMEOUT_SECONDS] * 3
+    # Several attempts still fit before the classification deadline, with room to observe.
+    assert 3 * pause.FAILURE_RETRY_SECONDS + pause.CLASSIFY_OBSERVED_SECONDS < pause.CLASSIFY_DEADLINE_SECONDS
+
+
 def test_stop_releases_within_the_timeout():
     sockets_ready = threading.Event()
     # Each receive waits 10 ms of real time, as a quiet bus would up to the timeout.

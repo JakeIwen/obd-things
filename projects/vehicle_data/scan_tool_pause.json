@@ -16,7 +16,8 @@
     "observation_gap_seconds": 2.0,
     "watch_stop_seconds": 2.0,
     "receive_timeout_seconds": 0.25,
-    "route_recheck_seconds": 1.0
+    "route_recheck_seconds": 1.0,
+    "failure_retry_seconds": 5.0
   },
   "status_key": "scan_tool_pause",
   "status_fields": ["state", "resumes", "resume_limit", "quiet_needed_seconds", "quiet_seconds", "paused_at", "last_tester_request_at", "original_reason", "last_outcome", "last_outcome_at"]
