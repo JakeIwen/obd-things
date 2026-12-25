@@ -25,6 +25,7 @@ from lib.timeutil import finite_number as _finite
 
 
 NTFY_SEND = Path("/usr/local/bin/ntfy-send")
+NTFY_SINK_CONF = Path(__file__).with_name("ntfy-sink.conf")
 TOPIC_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 MAX_MESSAGE_CHARS = 1500
 MAX_TITLE_CHARS = 120
@@ -387,7 +388,9 @@ class NtfyAdvisoryNotificationSink:
             title = self._text(payload.get("title"), "Van telemetry advisory")
             message = self._message(payload)
         environment = os.environ.copy()
-        environment["NTFY_TIMEOUT"] = str(self.helper_network_timeout_seconds)
+        # The host's own conf would override NTFY_TIMEOUT; see ntfy-sink.conf.
+        environment["NTFY_SEND_CONF"] = str(NTFY_SINK_CONF)
+        environment["VAN_NTFY_NETWORK_TIMEOUT"] = str(self.helper_network_timeout_seconds)
         completed = self.run(
             [
                 str(self.executable),
