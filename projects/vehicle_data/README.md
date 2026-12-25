@@ -1094,8 +1094,9 @@ Those are the only other CAN frames it can construct:
 18DAC7F1#032231D300000000
 ```
 
-The hourly drive DTC read (off by default; [contract](docs/drive-dtc-read.md)) adds two fixed
-frames, never a flow control:
+The hourly drive DTC read (enabled in `van-telemetry.service` since `0b20684`, 2026-12-13, by
+the broker flag `--enable-drive-dtc-reads`, which is off by default;
+[contract](docs/drive-dtc-read.md)) adds two fixed frames, never a flow control:
 
 ```text
 18DA2AF1#0319028F00000000

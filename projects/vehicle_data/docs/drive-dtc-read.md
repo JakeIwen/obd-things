@@ -4,8 +4,9 @@ At most once an hour during a qualified engine-running drive, the C-CAN active-d
 (`active_drive.py`) sends one single request frame `03 19 02 8F` to the radar (DASM, `radar_acc`)
 and one to the BCM (`bcm_ccan`), and nothing else: never a flow control, a session change or a
 retry after an attempted send. The broker flag `--enable-drive-dtc-reads` turns it on. It is **off
-by default**, it is not in the tracked `van-telemetry.service` unit, and with it off no DTC frame,
-watch socket or BCM socket exists.
+by default** in the broker, and with it off no DTC frame, watch socket or BCM socket exists. It is
+**enabled**: the tracked `van-telemetry.service` unit has passed the flag since `0b20684`
+(2026-12-13), and the unit installed on the Pi was identical to the tracked one on 2026-12-24.
 
 Owner request (2026-11-15): "query error codes once per hour of driving if there is no scan
 harvest", for modules "such as the PCM BCM DASM etc". Before it, nothing on the Pi had read a

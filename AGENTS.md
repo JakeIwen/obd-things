@@ -654,7 +654,8 @@ advances. The vehicle-data README section "History series route" is the contract
 line (`src/tileLabel.helpers.js`, tokens in `styles/tile-label.css`).
 
 The hourly drive DTC read (radar and BCM, one `19 02 8F` frame each, no flow control) is
-off by default behind the broker flag `--enable-drive-dtc-reads`, which is not in the unit.
+enabled: the broker flag `--enable-drive-dtc-reads` is off by default, and
+`projects/vehicle_data/systemd/van-telemetry.service` has passed it since `0b20684` (2026-12-13).
 Its contract, gates, cadence, storage, dashboard rule, activation and rollback are in
 [`projects/vehicle_data/docs/drive-dtc-read.md`](projects/vehicle_data/docs/drive-dtc-read.md).
 Where things live: `drive_dtc.json` / `drive_dtc_contract.py` (vocabulary, timing, schedule,
