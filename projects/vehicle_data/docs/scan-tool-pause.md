@@ -108,7 +108,8 @@ stop is observed (`engine_stopped`, count reset). Observation gaps (lease lost o
 yielded, route check failed, adapter gone, truncated frame, a heartbeat older than
 `observation_gap_seconds`) restart the quiet period and never shorten it. A dead watch never
 resumes; a pause replaces it. If the bounded stop of the watch times out, the resume is deferred
-and later judged by the evidence the watch ends with. A resume is refused once the broker is
+and later judged by the evidence the watch ends with; a new watch never starts while an old one is
+still ending. A resume is refused once the broker is
 shutting down or a restoration latch has appeared while the watch was stopping.
 
 ### Losing sight of the engine
@@ -118,13 +119,16 @@ engine running and the scan tool still talking. Five cycles in a row without RPM
 ordinary block. They do not end a check or a pause, never reset the count, and do not clear a block
 that a scan tool may have caused. That is the block of any stand-down (one of the four
 relaunch-blocking reasons) once a tester request has been seen since the last observed engine stop,
-unless the watch then saw no request in its check:
+unless the watch then saw no request in its check. A watch counts as having seen none only once its
+thread has ended and its last evidence is read. If its bounded stop times out, the block is held as
+if a scan tool were there, until an observed stop, even if the thread ends later without a request.
+In the table, "seen" includes that case:
 
 | How the check or pause ended | Do five cycles without RPM evidence clear the block? |
 | --- | --- |
 | `limit_reached` | never: three pauses came before it |
 | `abandoned` | not after a pause, or when the watch had seen a request; else yes |
-| `not_scan_tool` | yes, unless a request came after the classification window |
+| `not_scan_tool` | yes, unless a request was seen after the classification window |
 | `unobserved`, `ineligible:<fact>` | yes, unless a request was seen earlier in the run (or, for `unobserved`, after the deadline) |
 | no check (any other helper end, such as `engine_not_running`) | yes |
 
