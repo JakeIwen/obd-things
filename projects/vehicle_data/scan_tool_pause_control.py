@@ -12,6 +12,10 @@ admission step behind it, ``confirm_resume`` (stops the watch and judges its fin
 evidence), then, once the launch is claimed, ``commit_resume`` (which counts it) or
 ``refuse_resume``. Anything short of a claim leaves the pause in place, uncounted,
 with a fresh watch and a fresh quiet period.
+
+A watch goes away only through ``_retire_watch``, which folds its final evidence into
+the record. Nothing may conclude "no tester" from a watch that is still alive: it can
+still receive a request.
 """
 from __future__ import annotations
 
@@ -77,7 +81,7 @@ class ScanToolPauseControl:
         self._lock = threading.Lock()
         self._record = PauseRecord()
         self._watch = None
-        self._stop_deferred = False  # a resume's watch stop timed out; it is still ending
+        self._stop_deferred = False  # the last stop timed out; that watch is still ending
         self._logged: set[str] = set()  # lines journalled once per pause
 
     @property
@@ -133,18 +137,14 @@ class ScanToolPauseControl:
             if not candidate:
                 return False
             refusal = pause.eligibility(end, self._record.resumes)
-            if refusal is None and self._watch is not None and self._watch.alive:
-                refusal = Ineligible.WATCH_START_FAILED  # an earlier watch has not ended yet
-            if refusal is None:
-                try:
-                    watch = self._watch_factory()
-                    watch.start()
-                except Exception:
-                    refusal = Ineligible.WATCH_START_FAILED
+        if refusal is not None:
+            self._retire_watch()  # one still ending may know of a tester
+        elif not self._start_watch():
+            refusal = Ineligible.WATCH_START_FAILED
+        with self._lock:
             if refusal is not None:
                 pause.note_outcome(self._record, refusal, self._now_iso())
             else:
-                self._watch, self._stop_deferred = watch, False
                 self._logged.clear()
                 pause.begin_checking(self._record, end, detail, self._monotonic())
         if refusal is not None:
@@ -153,34 +153,52 @@ class ScanToolPauseControl:
         self._journal(f"checking ({end.reason})")
         return True
 
-    # Collector cycle ---------------------------------------------------------
+    # Watch lifetime ------------------------------------------------------------
 
-    def _stop_watch(self) -> bool:
-        """Stop the current watch outside the lock; keep its handle while it is still alive."""
+    def _retire_watch(self) -> pause.Evidence | None:
+        """Stop the watch (a bounded join) and fold its final evidence into the record.
+
+        The only place that stops a watch or lets go of one. None while the thread has
+        not ended: what it still receives cannot be known, so the block is held as if a
+        tester were there, until an observed engine stop.
+        """
         with self._lock:
             watch = self._watch
         if watch is None:
-            return True
-        stopped = watch.stop(pause.WATCH_STOP_SECONDS)
+            return pause.Evidence()
+        ended = watch.stop(pause.WATCH_STOP_SECONDS)
+        final = watch.snapshot()
         with self._lock:
-            if stopped and self._watch is watch:
+            if final.tester_frames or not ended:
+                pause.note_tester(self._record)
+            self._stop_deferred = not ended
+            if ended and self._watch is watch:
                 self._watch = None
-        return stopped
+        return final if ended else None
+
+    def _start_watch(self) -> bool:
+        """Observe from nothing; False when the previous watch has not ended or the start fails."""
+        if self._retire_watch() is None:
+            return False
+        try:
+            watch = self._watch_factory()
+            watch.start()
+        except Exception:
+            return False
+        with self._lock:
+            self._watch = watch
+        return True
+
+    # Collector cycle ---------------------------------------------------------
 
     def _finish(self, outcome: Outcome | Ineligible) -> None:
+        final = self._retire_watch()
         with self._lock:
             reason = self._record.original_reason
-            watch = self._watch
-            pause.note_outcome(self._record, outcome, self._now_iso())
-            self._stop_deferred = False
-            if outcome is Outcome.NOT_SCAN_TOOL:
+            if outcome is Outcome.NOT_SCAN_TOOL and final is not None and not final.tester_frames:
                 self._record.tester_block = False
+            pause.note_outcome(self._record, outcome, self._now_iso())
         self._journal(f"{pause.outcome_text(outcome)} ({reason})")
-        self._stop_watch()
-        # A request too late to make this a pause still shows that a tester is there.
-        if watch is not None and watch.snapshot().tester_frames:
-            with self._lock:
-                pause.note_tester(self._record)
 
     def _snapshot(self):
         watch = self._watch
@@ -226,19 +244,12 @@ class ScanToolPauseControl:
             if watch is not None and (watch.alive or pause.quiet_confirmed(
                     watch.snapshot(), self._monotonic())):
                 return
-            self._watch, self._stop_deferred = None, False
-        self._start_fresh_watch()
+        self._watch_again()
 
-    def _start_fresh_watch(self) -> None:
-        """Observe again from nothing; a failed start leaves the pause and is retried next cycle."""
-        try:
-            watch = self._watch_factory()
-            watch.start()
-        except Exception:
+    def _watch_again(self) -> None:
+        """Start a paused run's quiet period afresh; a failed start is retried next cycle."""
+        if not self._start_watch():
             self._journal_once("watch start failed; still paused, retrying")
-            return
-        with self._lock:
-            self._watch = watch
 
     # Resume --------------------------------------------------------------------
 
@@ -258,25 +269,18 @@ class ScanToolPauseControl:
         for a shutdown to begin or a late B-CAN end to latch; the next cycle, if there
         is one, settles what a refusal here means.
         """
-        with self._lock:
-            watch = self._watch
-        if watch is None:
-            return None
-        if not self._stop_watch():
-            with self._lock:
-                self._stop_deferred = True
+        final = self._retire_watch()
+        if final is None:
             self._journal_once("watch stop timed out; resume deferred")
             return None
-        final = watch.snapshot()
         with self._lock:
-            self._stop_deferred = False
             confirmed = pause.quiet_confirmed(final, self._monotonic())
             left = self._record.auxiliary_reason if self._record.auxiliary_resumable else None
         if not admitted():
             return None
         if not confirmed:
             self._journal("resume withdrawn; the quiet period starts again")
-            self._start_fresh_watch()
+            self._watch_again()
             return None
         return ConfirmedResume(auxiliary_reason=left)
 
@@ -289,7 +293,7 @@ class ScanToolPauseControl:
 
     def refuse_resume(self) -> None:
         """The confirmed resume's launch was not claimed: stay paused and observe again."""
-        self._start_fresh_watch()
+        self._watch_again()
 
     # Engine run ----------------------------------------------------------------
 
@@ -303,14 +307,15 @@ class ScanToolPauseControl:
         """
         with self._lock:
             active = self._record.state is not PauseState.NONE
-            kept = active or self._record.tester_block
-        if kept and not stop_observed:
+        if active and not stop_observed:
             return False
         if active:
             self._finish(Outcome.ENGINE_STOPPED)
         else:
-            self._stop_watch()
+            self._retire_watch()
         with self._lock:
+            if self._record.tester_block and not stop_observed:
+                return False
             if self._record.last_outcome != Outcome.ENGINE_STOPPED:
                 pause.forget_outcome(self._record)
             if stop_observed:
@@ -319,7 +324,7 @@ class ScanToolPauseControl:
         return True
 
     def close(self) -> None:
-        self._stop_watch()
+        self._retire_watch()
 
     # Readers -------------------------------------------------------------------
 

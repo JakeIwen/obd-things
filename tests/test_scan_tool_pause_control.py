@@ -1,6 +1,10 @@
 """Scan-tool pause control: transitions, decisions, journal lines, watch lifetime."""
+import ast
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from projects.vehicle_data import scan_tool_pause as pause
 from projects.vehicle_data import scan_tool_pause_control as control_module
@@ -25,13 +29,15 @@ class FakeWatch:
     """Evidence the test sets directly; stop() can be told to time out.
 
     ``testers`` are absolute frame times; ``segment_at`` moves the open segment's start
-    (a gap); ``on_stop`` runs inside stop(), before the thread ends.
+    (a gap); ``on_stop`` runs inside stop(), before the thread ends; without ``observes``
+    the thread lives but never gets its lease.
     """
 
     def __init__(self, clock):
         self.clock, self.started, self.stopped, self.stop_works = clock, False, False, True
         self.start_at = self.segment_at = self.stopped_at = self.on_stop = None
         self.testers = []
+        self.observes = True
 
     @property
     def alive(self):
@@ -53,8 +59,8 @@ class FakeWatch:
         now = self.clock.now if self.stopped_at is None else self.stopped_at
         seen = [t for t in self.testers if t <= now]
         classified = self.start_at + pause.CLASSIFY_OBSERVED_SECONDS
-        observed = self.alive or self.stopped_at is not None
-        return Evidence(alive=self.alive, observing=self.alive, segment_start=self.segment_at,
+        observed = self.observes and (self.alive or self.stopped_at is not None)
+        return Evidence(alive=self.alive, observing=self.observes and self.alive, segment_start=self.segment_at,
                         heartbeat=now if observed else None,
                         tester_frames=len(seen),
                         first_tester_observed=(seen[0] - self.start_at) if seen else None,
@@ -389,6 +395,65 @@ def test_a_tester_seen_too_late_for_a_pause_still_keeps_the_block():
     settle(control, "malformed_response")
     assert control.status()["last_outcome"] == "not_scan_tool"
     assert not control.end_engine_run(stop_observed=False)
+
+
+def end_check_while_the_watch_hangs(outcome):
+    """A check that saw no tester ends as ``outcome`` but its watch's stop times out."""
+    control, clock, _journal, watches = make()
+    assert control.on_active_end(ENDED, **FACTS)
+    watches[0].stop_works = False
+    if outcome == "unobserved":
+        watches[0].observes = False
+    clock.now += 45.0 if outcome == "unobserved" else 15.0
+    settle(control, "malformed_response")
+    assert control.status()["last_outcome"] == outcome and watches[0].alive
+    return control, clock, watches
+
+
+@pytest.mark.parametrize("outcome", ["not_scan_tool", "unobserved"])
+@pytest.mark.parametrize("late_request", [True, False])
+def test_a_check_whose_watch_has_not_ended_holds_the_block_until_a_stop(outcome, late_request):
+    control, clock, watches = end_check_while_the_watch_hangs(outcome)
+    assert not control.end_engine_run(stop_observed=False)  # it may yet receive a request
+    clock.now += 1.0
+    if late_request:
+        watches[0].testers.append(clock.now)
+    watches[0].stop_works = True
+    assert not control.end_engine_run(stop_observed=False)
+    assert control.end_engine_run(stop_observed=True)
+    assert control.on_active_end(ENDED, **FACTS)  # the next run is checked by a new watch
+    clock.now += 15.0
+    settle(control, "malformed_response")
+    assert control.end_engine_run(stop_observed=False)
+
+
+def test_a_stand_down_refused_while_an_old_watch_is_ending_holds_its_block():
+    for facts in ({}, {"hold_active": True}):
+        control, clock, _journal, watches = make()
+        pause_once(control, clock, watches)
+        watches[0].stop_works = False
+        assert control.end_engine_run(stop_observed=True)  # its stop timed out
+        control.note_launch((0, False))
+        refused(control, **facts)
+        assert len(watches) == 1
+        assert not control.end_engine_run(stop_observed=False)
+        assert control.end_engine_run(stop_observed=True)
+
+
+def test_only_the_retirement_stops_or_lets_go_of_a_watch():
+    """A second place would be able to drop what the watch received last."""
+    tree = ast.parse(Path(control_module.__file__).read_text())
+    stops, lets_go = set(), set()
+    for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)):
+        for node in ast.walk(function):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "stop"):
+                stops.add(function.name)
+            if (isinstance(node, ast.Attribute) and node.attr == "_watch"
+                    and isinstance(node.ctx, ast.Store)):
+                lets_go.add(function.name)
+    assert stops == {"_retire_watch"}
+    assert lets_go == {"__init__", "_retire_watch", "_start_watch"}
 
 
 def test_a_pause_abandoned_for_a_latch_keeps_its_block():

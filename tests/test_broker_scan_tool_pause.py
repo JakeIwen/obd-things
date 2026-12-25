@@ -317,6 +317,33 @@ class ScanToolPauseBrokerTests(PauseCase):
         self.cycle(broker)
         self.assertEqual((self.active.calls, self.auxiliary.calls), (5, 5))
 
+    def test_a_request_received_after_the_check_gave_up_waiting_relaunches_nothing(self):
+        """The check ends, its watch's stop times out, and only then a tester talks."""
+        for outcome, seconds in (("not_scan_tool", 15.0), ("unobserved", 45.0)):
+            with self.subTest(outcome=outcome):
+                self.watches.clear()
+                broker = self.broker(MALFORMED)
+                self.cycle(broker)
+                watch = self.watches[0]
+                watch.stop_works, watch.observes = False, outcome == "not_scan_tool"
+                self.cycle(broker, seconds)
+                self.assertEqual(self.control.status()["last_outcome"], outcome)
+                self.add_tester_request()
+                self.clock.now += 1.0
+                watch.stop_works = True
+                watch.stop(0)  # the thread ends by itself, with the request received
+                self.lose_engine(broker)
+                self.cycle(broker)  # running again, no stop seen
+                self.assertEqual((self.active.calls, self.auxiliary.calls), (1, 1))
+                self.assertEqual(self.active_status(broker)["reason"], "malformed_response")
+                self.stop_engine(broker)
+                self.assertIsNone(broker._active_drive_blocked_reason)
+                self.assertIsNone(broker._auxiliary_drive_blocked_reason)
+                broker._passive_engine_evidence = "running"
+                broker._passive_stop_evidence_streak = 0
+                self.cycle(broker)
+                self.assertEqual((self.active.calls, self.auxiliary.calls), (2, 2))
+
     def test_losing_rpm_evidence_with_the_tester_gone_still_needs_the_quiet_period(self):
         broker = self.paused(self.broker())
         self.lose_engine(broker, cycles=6, seconds=1.0)
