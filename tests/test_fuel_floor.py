@@ -539,15 +539,46 @@ class BrokerWiringTests(unittest.TestCase):
         store.process(clock())
         self.assertEqual(store.model.episode.gallons, counted)
 
-    def test_requests_and_listing_go_through_the_broker(self):
-        broker, _, _ = self.rig()
-        self.assertEqual(broker.fuel_floor_request({"action": "set", "points": -3})[0], 200)
-        self.assertEqual(broker.fuel_floor_response()["floor"], -3)
-
     def test_the_route_exists_on_the_broker_socket_only(self):
-        from projects.vehicle_data import api_server, web
-        self.assertIn(C.API_PATH, api_server.TelemetryApiHandler.GET_PRODUCTS)
-        self.assertNotIn("fuel-floor", Path(web.__file__).read_text())
+        from types import SimpleNamespace
+        from projects.vehicle_data import api_server, web, web_v2
+
+        broker, _, _ = self.rig()
+        body = b'{"action":"set","points":-3}'
+
+        def handler_for(handler_class, server):
+            # Exercise the request dispatchers without opening any listener.
+            handler = handler_class.__new__(handler_class)
+            handler.server = server
+            handler.path = C.API_PATH
+            handler.client_address = ("127.0.0.1", 0)
+            handler.headers = {"Content-Length": str(len(body))}
+            handler.rfile = io.BytesIO(body)
+            handler._json = mock.Mock()
+            return handler
+
+        internal = handler_for(api_server.TelemetryApiHandler, SimpleNamespace(broker=broker))
+        internal.do_POST()
+        self.assertEqual(internal._json.call_args.args[0], 200)
+        internal._json.reset_mock()
+        internal.do_GET()
+        internal._json.assert_called_once()
+        status, payload = internal._json.call_args.args
+        self.assertEqual((status, payload["floor"]), (200, -3))
+
+        for handler_class in (web.TelemetryWebHandler, web_v2.DashboardHandler):
+            client = mock.Mock()
+            public = handler_for(handler_class, SimpleNamespace(
+                telemetry_client=client, note_user_agent=mock.Mock(),
+            ))
+            for method in (public.do_GET, public.do_POST):
+                with self.subTest(handler=handler_class.__name__, method=method.__name__):
+                    public._json.reset_mock()
+                    method()
+                    public._json.assert_called_once_with(404, {
+                        "available": False, "reason": "not_found", "detail": C.API_PATH,
+                    })
+            client.request.assert_not_called()
 
     def test_the_worker_starts_applies_and_stops_with_the_broker(self):
         broker, clock, store = self.rig()
