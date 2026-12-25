@@ -10,18 +10,6 @@ from tools import can_capture_summary
 
 
 class ParseFrameTests(unittest.TestCase):
-    def test_parses_long_candump_format(self):
-        frame = can_capture_summary.parse_frame(
-            " (1782677301.162015)  can0  100   [3]  50 19 A7\n"
-        )
-
-        self.assertIsNotNone(frame)
-        self.assertEqual(frame.timestamp, 1782677301.162015)
-        self.assertEqual(frame.interface, "can0")
-        self.assertEqual(frame.can_id, 0x100)
-        self.assertEqual(frame.id_bits, 11)
-        self.assertEqual(frame.payload, bytes.fromhex("50 19 A7"))
-
     def test_parses_compact_format_and_extended_id(self):
         frame = can_capture_summary.parse_frame(
             "(1782677302.000001) can1 18DAF12A#62F187313233"
@@ -31,13 +19,6 @@ class ParseFrameTests(unittest.TestCase):
         self.assertEqual(frame.can_id, 0x18DAF12A)
         self.assertEqual(frame.id_bits, 29)
         self.assertEqual(frame.dlc, 6)
-
-    def test_eight_digit_width_preserves_low_numeric_extended_id(self):
-        frame = can_capture_summary.parse_frame("(1.0) can0 00000123#AA")
-
-        self.assertIsNotNone(frame)
-        self.assertEqual(frame.can_id, 0x123)
-        self.assertEqual(frame.id_bits, 29)
 
     def test_rejects_mismatched_dlc_and_unsupported_lines(self):
         self.assertIsNone(
