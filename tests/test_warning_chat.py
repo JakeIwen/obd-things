@@ -179,13 +179,15 @@ print(json.dumps({"type":"turn.completed"}))
             self.assertEqual(runner.run({}, turns, threading.Event()), "The actual answer")
 
     def test_runner_stops_on_tool_request_or_timeout(self):
-        runner = CodexRunner("/unused", Path(self.tmp.name) / "runtime", timeout=.3)
+        # Long enough for a busy host to start Python; a run that stops on the request never waits it out.
+        runner = CodexRunner("/unused", Path(self.tmp.name) / "runtime", timeout=20)
         turns = [{"state": "running", "user": "explain"}]
         tool = 'import json;print(json.dumps({"type":"item.started","item":{"type":"command_execution"}}),flush=True)'
         with mock.patch.object(runner, "command", return_value=[sys.executable, "-c", tool]):
             with self.assertRaises(ChatError) as error:
                 runner.run({}, turns, threading.Event())
             self.assertEqual(error.exception.status, 502)
+        runner.timeout = .3
         with mock.patch.object(runner, "command", return_value=[sys.executable, "-c", "import time;time.sleep(10)"]):
             with self.assertRaises(ChatError) as error:
                 runner.run({}, turns, threading.Event())
