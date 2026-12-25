@@ -37,18 +37,26 @@ and the drive-long block stays (`not_scan_tool`).
    receive-only tester watch on C-CAN. Status shows today's block with the detail suffix
    `checking_suffix` appended.
 2. If the watch sees any tester request before it has accumulated `classify_observed_seconds` of
-   observation, the block becomes a pause: reason `scan_tool_connected`.
+   observation and before `classify_deadline_seconds` have passed since the end was applied, the
+   block becomes a pause: reason `scan_tool_connected`.
    `classify_observed_seconds` of observation with no tester request keeps today's block
    (`not_scan_tool`). If that much observation cannot be gathered within
    `classify_deadline_seconds` of the end being applied, today's block stays (`unobserved`, fail
-   closed).
-3. During the pause the watch keeps observing. Once it has observed C-CAN continuously for
-   `quiet_seconds` with no tester request, the broker stops the watch, clears the C-CAN block (and
-   the B-CAN auxiliary block, when that helper was ended only by this epoch's teardown), and the
-   unchanged launch path relaunches both helpers through every existing gate.
-4. At most `resume_limit` automatic resumes per engine-running epoch. A stand-down after the last
-   one keeps the drive-long block (`limit_reached`). The count resets when passive evidence ends
-   the engine run, or when the broker restarts.
+   closed). The deadline applies to when a request or the observation happened, not to when the
+   collector reads it.
+3. During the pause the watch keeps observing, also while a helper hold is active. A resume is due
+   once it has observed C-CAN continuously for `quiet_seconds` with no tester request and the
+   engine runs. When every admission step before the launch claim has passed (no latch, no hold,
+   the display receiver has released its lease), the broker stops the watch, takes its final
+   evidence and claims the launch, with no waiting step in between. The claim clears the C-CAN
+   block (and the B-CAN auxiliary block, when that helper was ended only by this epoch's
+   teardown), counts the resume and relaunches both helpers.
+4. The final evidence includes what was still queued on the watch's socket and must show the full
+   quiet period up to a stop no older than `observation_gap_seconds`. If it does not, or the claim
+   is refused, the pause continues with a new watch and a new quiet period, and nothing is counted.
+5. At most `resume_limit` automatic resumes per engine run. A stand-down after the last one keeps
+   the drive-long block (`limit_reached`). The count resets when an engine stop is observed (two
+   consecutive stopped RPM samples) or when the broker restarts.
 
 A tester request is any frame matching `tester_request_filters.FILTERS`: 29-bit physical
 `18DAxxFx` and functional `18DBxxFx` requests from sources F0 to FF to any target, and the 11-bit
@@ -68,6 +76,7 @@ From `scan_tool_pause.json` (`limits`):
 | `watch_stop_seconds` | 2.0 | bounded join when stopping the watch |
 | `receive_timeout_seconds` | 0.25 | watch socket timeout, also its yield-check cadence |
 | `route_recheck_seconds` | 1.0 | `check_display_route` cadence inside the watch |
+| `failure_retry_seconds` | 5.0 | wait after a failed lease, route check or read before the watch tries again |
 
 Why these values: AlfaOBD sent `3E 01` about once a second, with a longest silence of 2.1 s in its
 PCM phase, and a tool holding a non-default session must send within the PCM's 5 s S3 timeout, so
@@ -94,13 +103,30 @@ A cap reached before the check gives `limit_reached`. An end whose reason is not
 candidates records no outcome at all and keeps today's handling silently.
 
 The pause also ends without a resume when: a restoration latch appears (`abandoned`, the block
-reverts to the original reason), the block changes for any other reason (`abandoned`), or passive
-evidence ends the engine run (`engine_stopped`, count reset). Observation gaps (lease lost or
+reverts to the original reason), the block changes for any other reason (`abandoned`), or an engine
+stop is observed (`engine_stopped`, count reset). Observation gaps (lease lost or
 yielded, route check failed, adapter gone, truncated frame, a heartbeat older than
 `observation_gap_seconds`) restart the quiet period and never shorten it. A dead watch never
-resumes. A resume whose quiet period is proven stays pending until the watch thread has ended and
-released its lease; if the bounded stop times out, the resume is deferred to the next collector
-cycle (journal line `watch stop timed out; resume deferred`).
+resumes; a pause replaces it. If the bounded stop of the watch times out, the resume is deferred
+and later judged by the evidence the watch ends with. A resume is refused once the broker is
+shutting down or a restoration latch has appeared while the watch was stopping.
+
+### Losing sight of the engine
+
+Missing RPM evidence is not an engine stop: a USB outage or another bus owner causes it with the
+engine running and the scan tool still talking. Without a pause, five cycles in a row without RPM
+evidence clear the ordinary blocks. They do not end a check or a pause, do not clear its blocks and
+never reset the count.
+
+So when an engine stop is seen only as missing evidence, a pause survives the stop. The watch keeps
+observing while the van is parked, and the pause carries into the next engine run: polling resumes
+once the engine runs and `quiet_seconds` of continuous quiet have been observed (quiet observed
+while parked counts), and that resume uses one of the `resume_limit`. The count is not replenished
+until a stop is observed or the broker restarts; past the limit it is the drive-long block. A parked
+pause shows `active_drive` idle, listen-only and `engine_not_running`, with
+`scan_tool_pause.state` still `paused`. It holds only the shared passive turn and leases that the
+display receiver also holds, so it blocks neither the parked `restart_broker`, a wake nor the
+engine-off voltage capture.
 
 The watch has no send path: its socket is receive-only, it holds the shared passive turn and
 leases, re-proves the route once a second and yields to a waiting cooperative active owner. A
@@ -123,8 +149,11 @@ without it, and a session stopped for a schedule violation keeps the drive-long 
 During a pause `active_drive` shows `state: "idle"`, `reason: "scan_tool_connected"`,
 `interface_mode: "listen_only"` and the constant `pause_detail` from the JSON (history opens a gap
 row whenever a metric's reason or detail changes, so the detail never carries counters or times).
-`auxiliary_drive` shows the same when the epoch's teardown alone ended it. Polled C-CAN metrics
-carry the same reason. While checking, the detail is today's block text plus `checking_suffix`.
+`auxiliary_drive` shows the same when the epoch's teardown alone ended it. These metrics carry the
+same reason and detail: generator field duty, crankshaft torque and power, VVT oil temperature, oil
+life, barometric pressure and the ACC radar metrics. The four tire pressures do not: their last
+readings expire on their own 30 s limit. Nor does `vehicle.odometer`, which keeps the reason its own
+helper ended with, although the Odometer helper row says paused. While checking, the detail is today's block text plus `checking_suffix`.
 That suffix appears on the status detail only.
 
 With the flag on, `active_drive.scan_tool_pause` (key `status_key`) carries `status_fields`:
@@ -133,12 +162,15 @@ With the flag on, `active_drive.scan_tool_pause` (key `status_key`) carries `sta
 `last_tester_request_at`, `original_reason`, `last_outcome` and `last_outcome_at`. Times are ISO
 UTC; the dashboard converts them to local time. `last_outcome` is one of `not_scan_tool`,
 `unobserved`, `abandoned`, `engine_stopped`, `resumed`, `limit_reached` or
-`ineligible:<fact>`. With the flag off the key is absent. The object is refreshed once per
-collector cycle, and the dashboard reads it from the once-a-minute full status.
+`ineligible:<fact>`. It belongs to the current engine run: the end of a run and every launch that is
+not a resume set it to null, except that `engine_stopped` stays until the next launch. With the flag
+off the key is absent. The object is refreshed once per collector cycle and at each launch, and the
+dashboard reads it from the once-a-minute full status.
 
 The dashboard shows `scan_tool_connected` as "paused, another scan tool is connected" on the Drive
-helper and Odometer helper rows, "paused while another scan tool is connected" as the polled
-tiles' reason, and a "Scan tool pause" row on the Broker card
+helper and Odometer helper rows and a "Scan tool pause" row, all on the System page's Broker card,
+and "paused while another scan tool is connected" as the reason under the metrics named above in the
+System page's Metric catalog. Drive tiles do not show the reason
 (`dashboard/src/scanToolPause.helpers.js`).
 
 ## Journal lines
@@ -146,8 +178,10 @@ tiles' reason, and a "Scan tool pause" row on the Broker card
 At startup with the flag on: `scan-tool resume enabled`. Then, prefixed `scan-tool-pause `:
 `checking (<reason>)`, `paused (<reason>)`, `not_scan_tool (<reason>)`, `unobserved (<reason>)`,
 `ineligible:<fact> (<reason>)`, `limit_reached (<reason>)`, `abandoned (<reason>)`,
-`engine_stopped (<reason>)`, `resumed (<n> of <resume_limit>)` and
-`watch stop timed out; resume deferred`.
+`engine_stopped (<reason>)`, `resumed (<n> of <resume_limit>)`,
+`resume withdrawn; the quiet period starts again` (the final evidence did not hold),
+`watch stop timed out; resume deferred` and `watch start failed; still paused, retrying` (the last
+two once per pause).
 
 ## Measured background traffic
 
@@ -197,11 +231,17 @@ Run these on the Pi, from an owner-authorized shell, with the reviewed revision 
 
    Expect `1`, `KillMode=control-group` and `TimeoutStopUSec=40s`.
 
-3. One guarded restart loads the code and the flag together (README "Restarting the broker"):
+3. One guarded restart loads the code and the flag together (README "Restarting the broker"). Run
+   **one** of these two, never both. With the van parked and asleep:
 
    ```sh
-   s restart_broker                    # parked and asleep
-   s restart_broker --while-running    # only when the van is on
+   s restart_broker
+   ```
+
+   Or, only with the van on:
+
+   ```sh
+   s restart_broker --while-running
    ```
 
 4. Live check:
@@ -216,30 +256,55 @@ Run these on the Pi, from an owner-authorized shell, with the reviewed revision 
    inhibit file (the last command prints nothing). Parked, `active_drive` is idle and listen-only; with the engine running, both
    helpers have relaunched.
 
-To switch it off, remove the flag from the tracked unit, then repeat steps 2 (expect `0`) and 3.
+To switch it off, revert the activation commit, which takes the flag out of the tracked unit together
+with the unit test that expects it. The revert conflicts in this page only; keep the page and change
+"enabled" at the top of this section:
+
+```sh
+git revert --no-commit "$(git log -1 --format=%H --grep='^Activate the scan-tool pause')"
+git checkout --ours projects/vehicle_data/docs/scan-tool-pause.md
+git add projects/vehicle_data/docs/scan-tool-pause.md
+git commit
+```
+
+Check that revision out on the Pi, then repeat step 2 (expect `0`) and the parked restart of step 3.
 `scan_tool_pause` is then absent from `/v1/status`.
 
-To roll the code back, switch the flag off first, then revert the commits, restart again as in step
-3 and rebuild the dashboard. Never start an older broker while the installed unit still carries the
-flag. The pause writes nothing to disk, so there is nothing to clean up.
+To roll the code back as well, do that first, then revert the feature commits, restart again and
+rebuild the dashboard. Never start an older broker while the installed unit still carries the flag.
+
+The pause state is memory only. The one thing the watch writes is the metadata line every shared
+lease appends to the observer lock files in `tmp/locks/`: four short lines per attempt, one attempt
+for an undisturbed watch and at most one every `failure_retry_seconds` while a fault lasts. The next
+exclusive owner of each lock empties its file, so there is nothing to clean up.
 
 After the resume limit, or with the flag off, `s restart_broker --while-running` is the manual way
 to bring polling back without an engine stop.
 
 ## On-vehicle check
 
-With the owner present, the engine running and both helpers armed:
+With the owner present, the engine running and both helpers armed, on the Pi:
 
-1. Connect AlfaOBD to the PCM. Within about 20 s: the journal has `scan-tool-pause paused`,
-   `active_drive` is idle with reason `scan_tool_connected`, the dashboard's Drive helper row says
-   "Idle · paused, another scan tool is connected" and the polled tiles say "paused while another
-   scan tool is connected". The C-CAN TX packet counter (`ip -s link show <C-CAN channel>`) must
-   not move from the pause until the resume.
-2. Disconnect AlfaOBD. About 60 s after its last request: the journal has `resumed (1 of 3)`, both
-   helpers are armed again, values return, and the Broker card's "Scan tool pause" row says
-   "Resumed <time> (1 of 3 this engine run)".
-3. Optionally repeat once to see 2 of 3.
-4. Afterwards: no inhibits and a clean journal. Record the result under "Verification status".
+```sh
+journalctl -f -o cat -u van-telemetry.service | grep --line-buffered scan-tool-pause
+```
+
+1. Connect AlfaOBD to the PCM.
+   - Within about 20 s the journal prints `checking (<reason>)`, then `paused (<reason>)`.
+   - At the same time `/v1/status` (the `curl` in step 4 above) shows `active_drive` idle with
+     reason `scan_tool_connected`.
+   - Within about a minute more, on the dashboard's **System** page, the Broker card's "Drive
+     helper" row says "Idle · paused, another scan tool is connected" and its "Scan tool pause" row
+     says "Paused since <time> · ...". The Drive page shows no wording for this: its polled tiles
+     only show an old or missing value.
+   - From the pause until the resume, the TX packet count of the C-CAN channel
+     (`ip -s link show <channel>`) does not move.
+2. Disconnect AlfaOBD.
+   - About 60 s after its last request the journal prints `resumed (1 of 3)` and the polled values
+     return.
+   - Within about a minute more, the "Scan tool pause" row says "Resumed <time> (1 of 3 this engine
+     run)".
+3. Afterwards: no inhibits (step 4 above). Record the result under "Verification status".
 
 ## Limits and out of scope
 

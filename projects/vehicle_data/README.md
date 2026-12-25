@@ -1142,9 +1142,10 @@ the cap, the helpers stay down until the engine stops; restart the broker with `
 "Restarting the broker") to bring polling back without an engine stop: the block
 is held in broker memory, so the new broker starts the helpers again, and they
 stand down again within a second if a tester is still on the PCM.
-With the helpers stopped, any tester request on C-CAN is foreign,
-so `timeout 8 candump can0,18DA00F1:1FFF00FF` printing nothing shows the scan
-tool has gone. Observed
+No short silence shows that the scan tool has gone: one session paused for 34 s
+between modules and then went on. The broker's own rule is 60 s without a request
+on any tester filter, on the channel the C-CAN role resolves to (`canN` names
+move); the contract doc above says how it observes that. Observed
 2026-11-23 16:51:43 MST, drive capture `broker-drive-20261123T225945084531`:
 a foreign `10 92` drew `02 50 92`, read 345 ms later as the answer to `22 01A1`.
 
