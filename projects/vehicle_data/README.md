@@ -1362,9 +1362,11 @@ recordings, so low space is an expected state, not a fault.
 - It sends one ntfy (`--storage-alert-ntfy-topic`) when less than 2 GiB is left
   above that line, about three weeks ahead, and one when recording pauses. A
   new episode needs space to rise 1 GiB above the warning line first.
+  `tmp/vehicle_data/drive-recorder-storage-alerts.json` remembers what was sent
+  across restarts; an undelivered alert is retried every 10 minutes.
 - The unit passes `--soft-free-gib 20 --hard-free-gib 15`; the CLI defaults
-  stay 30/25. `van_scan_harvest` and `cruise_harvest` need full C-CAN streams,
-  so there is no reduced recording mode between the floors.
+  stay 30/25. No drive starts in a reduced mode between the floors, because
+  `van_scan_harvest` and `cruise_harvest` need full C-CAN streams.
 - Any other fatal error exits 2. After five failures in five minutes systemd
   stops retrying and `van-drive-recorder-failed.service` (`OnFailure=`) sends an
   ntfy. Restart it with `sudo systemctl reset-failed van-drive-recorder` and
@@ -1372,7 +1374,7 @@ recordings, so low space is an expected state, not a fault.
   the recorder is receive-only.
 
 Evidence: free space reached the former 30 GiB floor during the drive of
-2026-11-24 (18:40 Mountain) and the recorder exited 2 on every later drive.
+2026-11-24 (18:40 Mountain), which ended that recording and blocked later ones.
 Of trips 150 to 219 (2026-11-24 to 2026-12-22), 68 have no recording (27 hours
 of driving), trip 174 holds only its first seconds, and trip 173 is complete.
 

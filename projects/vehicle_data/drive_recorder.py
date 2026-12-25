@@ -1629,7 +1629,13 @@ def run_daemon(
             timeout=IDLE_STATUS_TIMEOUT_SECONDS,
         )
     idle_client = idle_client or client
-    storage = StorageGate(args.out_root, policy, notify=notify)
+    storage = StorageGate(
+        args.out_root,
+        args.require_mount,
+        policy,
+        episode_path=args.state_path.with_name("drive-recorder-storage-alerts.json"),
+        notify=notify,
+    )
     last_wait_detail = None
     while True:
         blocked = storage.blocked_detail()
@@ -1656,6 +1662,7 @@ def run_daemon(
             )
         if not ready:
             last_wait_detail = _publish_wait(args, "waiting", detail, last_wait_detail)
+            storage.warn_if_low()
             sleep(WAIT_SECONDS)
             continue
         last_wait_detail = None

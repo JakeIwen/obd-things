@@ -507,6 +507,7 @@ class DriveRecorderTests(unittest.TestCase):
             socket="/unused.sock",
             state_path=Path("/unused-state.json"),
             out_root=Path("/unused-output"),
+            require_mount=Path("/unused-mount"),
         )
         with (
             mock.patch.object(
@@ -534,6 +535,7 @@ class DriveRecorderTests(unittest.TestCase):
             socket="/unused.sock",
             state_path=Path("/unused-state.json"),
             out_root=Path("/unused-output"),
+            require_mount=Path("/unused-mount"),
         )
         sleep = mock.Mock(side_effect=KeyboardInterrupt)
         with (
@@ -591,7 +593,7 @@ class DriveRecorderTests(unittest.TestCase):
                     install_signal_handlers=False,
                 )
                 args = SimpleNamespace(socket="/unused.sock", state_path=root / "state.json",
-                                       out_root=root)
+                                       out_root=root, require_mount=Path("/unused-mount"))
                 with (
                     mock.patch.object(capture, "Chunk", return_value=chunk),
                     mock.patch.object(capture.os, "set_blocking"),

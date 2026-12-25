@@ -5,5 +5,5 @@ Description=Tell the owner that the drive recorder stopped and will not restart
 Type=oneshot
 User=pi
 Group=pi
-ExecStart=/usr/local/bin/ntfy-send --title "Drive recorder stopped" --priority high --tags warning,computer van-telemetry "Drives are not being recorded, and systemd has stopped retrying. The reason is in tmp/vehicle_data/drive-recorder-state.json."
+ExecStart=/usr/local/bin/ntfy-send --title "Drive recorder stopped" --priority high --tags warning,computer van-telemetry "Drives are not being recorded, and systemd has stopped retrying. See: journalctl -u van-drive-recorder, and tmp/vehicle_data/drive-recorder-state.json."
 TimeoutStartSec=30
