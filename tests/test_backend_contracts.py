@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from checks.backend_layout import config, contracts_table, files, targets
@@ -33,6 +34,7 @@ PURE_MODULES = (
     "projects.vehicle_data.usb_recovery_contract",
     "projects.vehicle_data.usb_recovery_model",
     "projects.vehicle_data.scan_tool_pause",
+    "projects.vehicle_data.passive_voltage",
 )
 
 
@@ -118,6 +120,22 @@ class BackendContractsTests(unittest.TestCase):
             for path in sorted(needed):
                 with self.subTest(task=task["name"], path=path):
                     self.assertTrue(packaged(path, task["source_paths"]))
+
+    def test_history_profile_starts_from_its_packaged_sources_alone(self):
+        """It imports insights, which reaches modules outside vehicle_data."""
+        tasks = json.loads((ROOT / ".van-compute.json").read_text())["tasks"]
+        task = next(item for item in tasks if item["name"] == "telemetry-history-profile")
+        with tempfile.TemporaryDirectory() as folder:
+            for source in task["source_paths"]:
+                target = Path(folder, source)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.symlink_to(ROOT / source)
+            result = subprocess.run(
+                [sys.executable, "-P", "-m", "tools.telemetry_history_profile", "--help"], cwd=folder,
+                env={**os.environ, "PYTHONPATH": folder, "PYTHONDONTWRITEBYTECODE": "1"},
+                capture_output=True, text=True, timeout=30,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_shared_library_has_no_application_dependencies(self):
         libraries = sorted((ROOT / "lib").rglob("*.py"))

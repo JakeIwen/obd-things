@@ -5,7 +5,7 @@
       "name": "telemetry-history-profile",
       "description": "Profile unchanged history, fuel and warning queries on an in-memory clone of a saved SQLite backup with fixed time; no live CAN or service access.",
       "profile": "python-script",
-      "source_paths": ["tools/telemetry_history_profile.py", "lib", "projects/vehicle_data"],
+      "source_paths": ["tools/telemetry_history_profile.py", "lib", "projects/vehicle_data", "projects/battery/voltage_alerts.py"],
       "minimum_inputs": 1,
       "maximum_inputs": 2,
       "argv": ["{source:tools/telemetry_history_profile.py}", "{inputs}", "{arguments}", "--output", "{result:history-profile}"],

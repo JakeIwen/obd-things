@@ -3833,6 +3833,7 @@ def main(argv=None) -> int:
     from projects.vehicle_data.insights import TelemetryInsights
     from projects.vehicle_data.notifications import NtfyAdvisoryNotificationSink
     from projects.vehicle_data.usb_can_monitor import UsbCanIncidentMonitor
+    from projects.vehicle_data.voltage_notifier import PassiveVoltageNotifier
     from lib.netlink_interface_state import interface_state_netlink_or_ip
 
     broker_holder: dict[str, TelemetryBroker] = {}
@@ -3865,9 +3866,7 @@ def main(argv=None) -> int:
         args.engine_off_voltage_state
         or pathlib.Path(args.history_db).with_name("engine-off-voltage.json")
     )
-    engine_off_voltage_capture = EngineOffVoltageCapture(
-        engine_off_voltage_path
-    )
+    engine_off_voltage_capture = EngineOffVoltageCapture(engine_off_voltage_path)
     active_drive_enabled = not args.no_active_drive
     active_supervisor = None
     auxiliary_supervisor = None
@@ -3932,6 +3931,7 @@ def main(argv=None) -> int:
                 custom_rules_path=DEFAULT_RULES_PATH),
             notification_sink=notification_sink,
             enable_notification_delivery=args.enable_advisory_notifications,
+            voltage_notifier=PassiveVoltageNotifier.from_args(args),
             dtc_cache_path=args.dtc_cache,
         )
     broker = TelemetryBroker(

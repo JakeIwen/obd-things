@@ -2477,7 +2477,10 @@ an older module, which would silently ignore `--scheduled` and could wake the va
 
 Direct manual runs and enabled ticks request `wake_if_asleep` only through the local
 broker. `--passive-only` never wakes. Missing or unreachable ntfy and `--no-notify`
-allow sampling and CSV logging while leaving alert state unchanged.
+allow sampling and CSV logging. `--no-notify` leaves alert state unchanged. Without
+ntfy, a due push stays due and only the time of a reading that needs no push is saved.
+A failed push, or an alert lock still held after 22 s, also leaves the push due; the exit
+codes report the voltage only (0 fine, 1 no reading, 2 below 12.0 V).
 
 The monitor reads `/v1/status` and skips acquisition, CSV and alerts on running
 or unavailable adapter evidence. Other unknown or unreachable status still allows
@@ -2496,6 +2499,45 @@ before a passive sample appears, the event records no replacement and never
 falls back to a wake. `status.engine_off_voltage` exposes that capture separately.
 Natural wakes can refresh `battery.voltage` and `last-readings.json` even with the
 schedule off. The dated reading survives sleep without refreshing its timestamp.
+
+### Low-battery alerts from passive readings
+
+The broker also pushes low and recovered battery alerts to the monitor's ntfy topic
+(`NTFY_VOLTAGE_URL`), whether the schedule is on or off. It uses only readings the van
+broadcasts by itself; it never wakes a bus or requests a reading. A van that stays asleep
+therefore gives no reading and no alert. The notifier exists only when the broker runs with
+`--enable-advisory-notifications`. The tiered "Battery low" warning (below 11.8 V, three
+readings, its own topic) is separate and unchanged, so a deep discharge can push on both.
+
+- **Limits**, shared with `voltage_mon.py`: low below 12.0 V, recovered at 12.3 V, and a
+  repeat after 12 hours only when a new low reading arrives.
+- **Low** needs two low readings within 30 s, or one low reading that is still the latest
+  when the bus is confirmed asleep at least 12 s later. One reading alone could be a starter crank.
+- **Recovered** needs two readings of 12.3 V or more within 30 s. Recovery is blocked once
+  the receiver watch reports C-CAN silent. During the first two minutes of a receiver fault,
+  B-CAN charging voltage can still look like recovery. If a wake is too short to confirm
+  recovery, a subsequent low still follows the 12-hour repeat limit.
+- **Never counted**: readings from a wake or a diagnostic request, stale or unverified ones,
+  those from before the broker started, and any seen up to the last ignition, running,
+  settling (30 s after a drive) or missing-adapter evidence. A late or incomplete snapshot
+  only restarts the count.
+
+Both producers share `tmp/battery/mon_state.json` (`low`, `last_alert` in local time, and
+`last_observation`, the UTC time that keeps an older pending alert from following a newer
+reading). They decide, push and save under one lock on the `tmp/battery` directory, apart
+from the monitor's run lock. A broker reading that needs no push takes no lock and writes
+nothing. The message gives the time the voltage was seen.
+
+The push runs on its own thread, so it cannot delay recording. It runs the installed
+`/home/pi/scripts/ntfy_send.sh` through a shell that reads the topic from
+`/home/pi/secrets/.bash_variables` and stops if the topic is missing or `NTFY_URL` is set.
+A failed push is retried every minute for 12 hours, or until a confirmed opposite reading.
+The journal of `van-telemetry.service` gets one `battery alert:` line per failure, without the
+topic or the helper's output. Limits: a broker restart loses an alert still waiting (the next low
+reading raises it again), and a crash between a push and its save can repeat that push.
+
+Code: `projects/battery/voltage_alerts.py` (limits, state, lock), `passive_voltage.py` (which
+readings count) and `voltage_notifier.py` (thread, retries, helper launch).
 
 ## Validation
 

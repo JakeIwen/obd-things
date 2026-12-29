@@ -9,7 +9,8 @@ the authoritative broker is absent or unhealthy.
 
 Alerts go to ntfy (free push, no account): edge-triggered when it first drops below WARN_V, a
 throttled re-alert while it stays low, and one 'recovered' note on the way back up. Every message
-is datestamped. NTFY_VOLTAGE_URL sets the topic (defined in ~/secrets/.bash_variables, kept out of git).
+is datestamped. The policy, state and alert lock are in voltage_alerts.py, shared with the broker's
+passive alerts. NTFY_VOLTAGE_URL sets the topic (defined in ~/secrets/.bash_variables, kept out of git).
 
 Connectivity gates notification delivery only. Sampling and CSV history
 continue while ntfy is unreachable, and the alert edge remains pending.
@@ -35,6 +36,8 @@ import subprocess
 import urllib.parse
 
 from projects.battery import bcan_voltage as bv  # sibling module owns CSV path/root and append helper
+from projects.battery import voltage_alerts
+from projects.battery.voltage_alerts import WARN_V
 from projects.vehicle_data.api import TelemetryClient
 from projects.vehicle_data.broker import DEFAULT_SOCKET
 from projects.vehicle_data.can_availability import vehicle_hardware_unavailable
@@ -42,10 +45,11 @@ from projects.vehicle_data.can_availability import vehicle_hardware_unavailable
 REPO = pathlib.Path(__file__).resolve().parents[2]
 
 NTFY_VOLTAGE_URL = os.environ.get("NTFY_VOLTAGE_URL", "")  # topic in ~/secrets/.bash_variables (sourced by .bashrc + cron BASH_ENV); never hardcode
-WARN_V    = 12.0                 # alert below this resting voltage (tune to taste)
-HYST_V    = 0.3                  # must rise this far above WARN to count as "recovered"
-REALERT_H = 12                   # while still low, re-push at most every this many hours
-STATE = os.path.join(REPO, "tmp", "battery", "mon_state.json")
+STATE = voltage_alerts.STATE_PATH
+# The wrapper kills a run at 90 s. Status (10), connectivity (6), acquisition (30), this wait
+# and the push below must fit, and the wait must outlast one broker push (18).
+ALERT_LOCK_WAIT_SECONDS = 22
+PUSH_SECONDS = 10
 LOCK  = os.path.join(REPO, "tmp", "battery", "voltage_mon.lock")
 WRAPPER_LOG = REPO / "tmp" / "battery" / "voltage_mon.log"
 SCHEDULE_PATH = pathlib.Path("/home/pi/.config/van-voltage-schedule")
@@ -88,50 +92,30 @@ def log(m):
     print(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  {m}", flush=True)
 
 
-def _load_state():
+def notify(text):
+    """Push one datestamped message to ntfy; raise a fixed DeliveryError unless it was accepted."""
+    log("ALERT: " + text)
     try:
-        with open(STATE) as f:
-            return json.load(f)
-    except Exception:
-        return {"low": False, "last_alert": None}
+        sent = subprocess.run(["curl", "-fsS", "-m", str(PUSH_SECONDS), "-H", "Title: Van battery",
+                               "-d", text, NTFY_VOLTAGE_URL], capture_output=True, timeout=PUSH_SECONDS + 2)
+    except (OSError, subprocess.SubprocessError):  # their text holds the topic URL
+        raise voltage_alerts.DeliveryError("curl did not finish") from None
+    if sent.returncode != 0:
+        raise voltage_alerts.DeliveryError("curl failed")
 
 
-def _save_state(s):
-    os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    with open(STATE, "w") as f:
-        json.dump(s, f)
-
-
-def notify(msg, allow_send, title="Van battery"):
-    """Push a datestamped message to ntfy. Datestamp is in the body per request."""
-    stamped = f"{datetime.datetime.now():%Y-%m-%d %H:%M}  {msg}"
-    log("ALERT: " + stamped)
-    if not allow_send:
-        return
+def maybe_alert(volts, observed_at, *, may_send=True):
+    """Push if this reading calls for it. Without may_send only a reading that needs no push is recorded."""
+    alerts = voltage_alerts.VoltageAlerts(notify, state_path=STATE)
+    reading = voltage_alerts.VoltageReading(volts, observed_at)
     try:
-        subprocess.run(["curl", "-fsS", "-m", "20", "-H", f"Title: {title}",
-                        "-d", stamped, NTFY_VOLTAGE_URL], capture_output=True, timeout=25)
-    except subprocess.SubprocessError as e:
-        log(f"ntfy send failed: {e}")
-
-
-def maybe_alert(volts, allow_send):
-    """Edge-triggered low alert + throttled re-alert; one 'recovered' note on the way back up."""
-    st = _load_state()
-    now = datetime.datetime.now()
-    if volts < WARN_V:
-        last = st.get("last_alert")
-        due = last is None or (now - datetime.datetime.fromisoformat(last)).total_seconds() > REALERT_H * 3600
-        if not st.get("low") or due:
-            notify(f"Van battery LOW: {volts:.2f} V (below {WARN_V} V). Charge soon.", allow_send)
-            st["last_alert"] = now.isoformat()
-        st["low"] = True
-    elif volts >= WARN_V + HYST_V:
-        if st.get("low"):
-            notify(f"Van battery recovered: {volts:.2f} V.", allow_send)
-        st["low"] = False
-        st["last_alert"] = None
-    _save_state(st)
+        alerts.process(reading, wait_seconds=ALERT_LOCK_WAIT_SECONDS, record=True, may_send=may_send)
+    except voltage_alerts.AlertBusy:
+        log("another battery alert is still being sent; this reading was not considered")
+    except voltage_alerts.DeliveryError:
+        log("ntfy send failed; the alert stays due")
+    except (OSError, voltage_alerts.StateNotSaved):
+        log("battery alert state could not be saved; an alert may repeat")
 
 
 BROKER_SOCKET = pathlib.Path(DEFAULT_SOCKET)
@@ -280,6 +264,8 @@ def _run_tick(*, scheduled: bool):
     # dashboard to have turned the schedule off since we started.
     if scheduled and not schedule_enabled():
         return
+    # Taken before the request, so a reading the broker saw later always counts as newer.
+    observed_at = datetime.datetime.now(datetime.timezone.utc)
     volts, status = acquire(passive_only="--passive-only" in sys.argv)
     bv.append_csv(bv.CSV_PATH, volts if volts is not None else "", status)
     if volts is None:
@@ -289,9 +275,10 @@ def _run_tick(*, scheduled: bool):
     if not allow_send:
         log("notification disabled; alert state left unchanged")
     elif not notification_reachable:
-        log("battery alert state retained until ntfy is reachable")
+        log("a due battery alert waits until ntfy is reachable")
+        maybe_alert(volts, observed_at, may_send=False)
     else:
-        maybe_alert(volts, True)
+        maybe_alert(volts, observed_at)
     sys.exit(2 if volts < WARN_V else 0)
 
 

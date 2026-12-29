@@ -67,6 +67,7 @@ from projects.vehicle_data.parked_dtc_cache import (  # noqa: F401
     _validated_dtc_groups,
     _validated_dtc_record_module,
 )
+from projects.vehicle_data.voltage_notifier import PassiveVoltageNotifier, observe_safely
 from projects.vehicle_data.van_scan_cache import (
     MAX_VAN_SCAN_CACHE_BYTES, VAN_SCAN_CACHE_NAME, validate_van_scan_cache,
 )
@@ -118,12 +119,11 @@ class TelemetryInsights:
         infrastructure_evaluator: InfrastructureHealthEvaluator | None = None,
         notification_sink: AdvisoryNotificationSink | None = None,
         enable_notification_delivery: bool = False,
+        voltage_notifier: PassiveVoltageNotifier | None = None,
         dtc_cache_path: str | Path,
         van_scan_cache_path: str | Path | None = None,
         history_metrics: Sequence[str] = DEFAULT_HISTORY_METRICS,
-        maintenance_check_interval_seconds: float = (
-            MAINTENANCE_CHECK_INTERVAL_SECONDS
-        ),
+        maintenance_check_interval_seconds: float = MAINTENANCE_CHECK_INTERVAL_SECONDS,
     ) -> None:
         self.historian = historian
         self.warning_evaluator = warning_evaluator or EarlyWarningEvaluator(
@@ -137,6 +137,7 @@ class TelemetryInsights:
             sink=notification_sink,
             enabled=enable_notification_delivery,
         )
+        self.voltage_notifier = voltage_notifier
         self.dtc_cache_path = Path(dtc_cache_path)
         # The van's own health checks, harvested passively beside the Pi's DTC cache.
         self.van_scan_cache_path = (
@@ -193,6 +194,8 @@ class TelemetryInsights:
 
     def close(self) -> None:
         self.historian.close()
+        if self.voltage_notifier is not None:
+            self.voltage_notifier.close()
 
     def ingest_snapshot(
         self,
@@ -234,6 +237,7 @@ class TelemetryInsights:
                 checkpoint_error,
             ) = self._evaluate_and_persist_advisories(
                 result.snapshot_id,
+                snapshot=snapshot,
                 captured_at=captured_at,
                 monitor_removal_event_ids=monitor_removal_event_ids,
                 recording_clock=recording_clock,
@@ -255,18 +259,25 @@ class TelemetryInsights:
             result.advisory_checkpoint_error = checkpoint_error
             return result
 
+    def _evaluate_vehicle(self, snapshot, snapshot_id, captured_at, recording_clock):
+        """Vehicle rules, then the battery notifier, before anything is persisted."""
+        recording = (snapshot_id, captured_at.timestamp() if recording_clock is None else recording_clock)
+        vehicle = self.warning_evaluator.evaluate(at=captured_at, recording=recording)
+        observe_safely(self.voltage_notifier, snapshot, vehicle, captured_at)
+        return vehicle
+
     def _evaluate_and_persist_advisories(
         self,
         snapshot_id: int,
         *,
+        snapshot: Mapping[str, object],
         captured_at: datetime,
         monitor_removal_event_ids: tuple[str, ...] = (),
         recording_clock: float | None = None,
     ) -> tuple[bool, tuple[str, ...], str | None]:
         evaluated_at = captured_at.astimezone(timezone.utc).isoformat()
-        recording = (snapshot_id, captured_at.timestamp() if recording_clock is None else recording_clock)
         try:
-            vehicle = self.warning_evaluator.evaluate(at=captured_at, recording=recording)
+            vehicle = self._evaluate_vehicle(snapshot, snapshot_id, captured_at, recording_clock)
             infrastructure = self.infrastructure_evaluator.evaluate(
                 snapshot_id,
                 at=captured_at,

@@ -118,7 +118,7 @@ class ScheduleTests(unittest.TestCase):
         self.online.assert_called_once_with()
         self.acquire.assert_called_once_with(passive_only=False)
         self.csv.assert_called_once_with(voltage_mon.bv.CSV_PATH, 11.8, "ok")
-        self.alert.assert_called_once_with(11.8, True)
+        self.alert.assert_called_once_with(11.8, mock.ANY)
 
     def test_off_disables_even_a_scheduled_passive_request(self):
         sys.argv.extend(["--passive-only", "--no-notify"])
@@ -134,7 +134,7 @@ class ScheduleTests(unittest.TestCase):
                 self.assertEqual(exited.exception.code, 2)
                 self.acquire.assert_called_once_with(passive_only="--passive-only" in args)
                 self.acquire.reset_mock()
-        self.alert.assert_called_once_with(11.8, True)
+        self.alert.assert_called_once_with(11.8, mock.ANY)
         self.assertEqual(self.csv.call_count, 3)
 
     def test_old_no_argument_wrapper_is_gated_during_rollout(self):
@@ -306,7 +306,7 @@ class SharedAcquireTests(unittest.TestCase):
             voltage_mon.main()
 
         acquire.assert_called_once_with(passive_only=False)
-        maybe_alert.assert_not_called()
+        maybe_alert.assert_called_once_with(12.5, mock.ANY, may_send=False)
 
     def test_no_notify_does_not_mutate_alert_state(self):
         with (

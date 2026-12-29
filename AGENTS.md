@@ -372,6 +372,11 @@ Old import paths remain as shims, so existing imports keep working.
   (`21523ec`) eight occupied POST slots can starve GETs and drive tests have not isolated GIL contention.
   `projects/battery/voltage_mon.sh` with no args requires the [Van Dashboard opt-in](projects/vehicle_data/README.md#existing-voltage-monitor)
   in `voltage_mon.py`. The passive collector in `projects/vehicle_data/can_runtime.py` checks B-CAN voltage only when C-CAN is silent.
+- Low-battery pushes on the `NTFY_VOLTAGE_URL` topic have two producers, `voltage_mon.py` and the live broker (from passive
+  readings, schedule on or off). `projects/battery/voltage_alerts.py` owns their shared limits, state file and alert lock;
+  in `projects/vehicle_data/`, `passive_voltage.py` is the pure rule for which snapshots count and `voltage_notifier.py` the
+  worker thread and ntfy helper launch, fed by `insights.py` after the vehicle rules. Contract:
+  [vehicle-data README](projects/vehicle_data/README.md#low-battery-alerts-from-passive-readings).
 
 ## MacBook-managed `~/scripts` tree
 
