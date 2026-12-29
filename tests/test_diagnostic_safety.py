@@ -1,3 +1,5 @@
+import os
+from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
@@ -57,6 +59,22 @@ class DiagnosticLockTests(unittest.TestCase):
                     diagnostic_safety.acquire_channel_observer_lock("can0")
             finally:
                 diagnostic_safety.release_channel_lock(exclusive)
+
+    def test_passive_leases_leave_existing_lock_bytes_and_inode_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            diagnostic_safety, "LOCK_DIR", directory
+        ):
+            path = Path(directory) / "active-diagnostics-can0.lock"
+            old = b"observer_pid=1 acquired_epoch=2.000000\n"
+            path.write_bytes(old)
+            inode = path.stat().st_ino
+            for _ in range(3):
+                with diagnostic_safety.channel_observer_lock("can0") as observer:
+                    self.assertEqual(os.fstat(observer.fileno()).st_ino, inode)
+                self.assertEqual(path.read_bytes(), old)
+            with diagnostic_safety.channel_lock("can0"):
+                self.assertEqual(path.stat().st_ino, inode)
+                self.assertRegex(path.read_text(), rf"^pid={os.getpid()} acquired_epoch=\d+\.\d{{6}}\n\Z")
 
     def test_context_manager_releases_after_exception(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(

@@ -244,9 +244,9 @@ state. An unverified restore creates a wildcard same-boot inhibit.
 
 The shared wake path is similarly role-scoped but deliberately narrower:
 `lib/can_wake.py` accepts only logical `b-can` or `c-can` and fixes every
-physical/timing/traffic detail internally. Scheduled parked-voltage monitoring
-uses B-CAN's bounded wake only through the broker's local Unix API, after
-passive-first and fresh parked-state gates. COP ALERT's separate supervisor
+physical/timing/traffic detail internally. [Scheduled voltage checks](projects/vehicle_data/README.md#existing-voltage-monitor)
+default off. When enabled, they can request B-CAN's bounded wake only through
+the broker's local Unix API after passive and parked-state checks. COP ALERT's separate supervisor
 uses the C-CAN RF Hub profile because its accessory-rail/dashcam side effect is
 the intended behavior. Both restore and verify the captured passive baseline
 before returning, and CAN-CH has no wake profile. The telemetry acquisition web

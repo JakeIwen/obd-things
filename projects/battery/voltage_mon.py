@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scheduled battery monitor using the broker's fixed B-CAN wake profile.
+"""Battery monitor using the broker's fixed B-CAN wake profile.
 
 The local Unix broker first checks the permanent C-CAN and B-CAN roles
 passively. Only when no already-awake voltage is available may it run the
@@ -19,10 +19,12 @@ continue while ntfy is unreachable, and the alert edge remains pending.
     python3 -m projects.battery.voltage_mon --no-notify --passive-only
                                                         # cache/web-safe; never wakes
 
-cron (installed alongside):
+Cron's argument-free wrapper passes --scheduled. Only the Van Dashboard's
+private opt-in file enables those runs. Direct manual runs remain independent.
     0 10-22/2 * * *  /home/pi/dev/obd-things/projects/battery/voltage_mon.sh   # timeout + log
 """
 import os
+import stat
 import sys
 import json
 import fcntl
@@ -45,6 +47,41 @@ HYST_V    = 0.3                  # must rise this far above WARN to count as "re
 REALERT_H = 12                   # while still low, re-push at most every this many hours
 STATE = os.path.join(REPO, "tmp", "battery", "mon_state.json")
 LOCK  = os.path.join(REPO, "tmp", "battery", "voltage_mon.lock")
+WRAPPER_LOG = REPO / "tmp" / "battery" / "voltage_mon.log"
+SCHEDULE_PATH = pathlib.Path("/home/pi/.config/van-voltage-schedule")
+SCHEDULE_ON = b"on\n"
+
+
+def schedule_enabled() -> bool:
+    """Only an exact opt-in on the dashboard's atomically replaced file counts."""
+    try:
+        fd = os.open(SCHEDULE_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            return (
+                stat.S_ISREG(info.st_mode)
+                and info.st_uid == os.geteuid()
+                and stat.S_IMODE(info.st_mode) == 0o600
+                and info.st_size == len(SCHEDULE_ON)
+                and os.read(fd, len(SCHEDULE_ON) + 1) == SCHEDULE_ON
+            )
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
+def _scheduled_invocation() -> bool:
+    if len(sys.argv) > 1:
+        return "--scheduled" in sys.argv[1:]
+    # During rollout the old wrapper passes no arguments and redirects both
+    # streams to this log. A direct no-argument CLI run still works normally.
+    try:
+        return os.path.samefile(1, WRAPPER_LOG) and os.path.samefile(2, WRAPPER_LOG)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 def log(m):
@@ -204,15 +241,20 @@ def vehicle_running(vehicle=_STATUS_UNREAD):
 
 
 def main():
-    allow_send = not ("--no-notify" in sys.argv or "--no-sms" in sys.argv)
-    os.makedirs(os.path.dirname(LOCK), exist_ok=True)
-    lock = open(LOCK, "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        log("another voltage_mon instance is running; skipping this tick")
+    scheduled = _scheduled_invocation()
+    if scheduled and not schedule_enabled():
         return
+    os.makedirs(os.path.dirname(LOCK), exist_ok=True)
+    with open(LOCK, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            log("another voltage_mon instance is running; skipping this tick")
+            return
+        _run_tick(scheduled=scheduled)
 
+
+def _run_tick(*, scheduled: bool):
     # A broker acquisition can occupy a POST slot for seconds; while running, the
     # broker already records voltage. Missing hardware cannot establish stopped
     # state, so it also fails closed before notification or acquisition work.
@@ -225,6 +267,7 @@ def main():
         log("vehicle is running; skipping this tick (the broker records running voltage)")
         return
 
+    allow_send = not ("--no-notify" in sys.argv or "--no-sms" in sys.argv)
     notification_reachable = True
     if allow_send and not NTFY_VOLTAGE_URL:
         notification_reachable = False
@@ -233,6 +276,10 @@ def main():
         notification_reachable = False
         log("no internet (ntfy host unreachable) -- sampling continues; notification withheld")
 
+    # The status and connectivity checks can take seconds, enough for the
+    # dashboard to have turned the schedule off since we started.
+    if scheduled and not schedule_enabled():
+        return
     volts, status = acquire(passive_only="--passive-only" in sys.argv)
     bv.append_csv(bv.CSV_PATH, volts if volts is not None else "", status)
     if volts is None:

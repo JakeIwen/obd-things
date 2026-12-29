@@ -1,5 +1,11 @@
 import importlib.util
+import json
+import os
 import pathlib
+import shlex
+import subprocess
+import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -19,6 +25,174 @@ if not MODULE_PATH.is_file():
 SPEC = importlib.util.spec_from_file_location("voltage_mon_under_test", MODULE_PATH)
 voltage_mon = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(voltage_mon)
+
+
+class ScheduleTests(unittest.TestCase):
+    def setUp(self):
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.setting = root / "schedule"
+        self.lock = root / "monitor.lock"
+        self.enterContext(mock.patch.multiple(
+            voltage_mon, SCHEDULE_PATH=self.setting, LOCK=self.lock,
+            WRAPPER_LOG=root / "monitor.log", NTFY_VOLTAGE_URL="https://ntfy.invalid/test",
+        ))
+        self.enterContext(mock.patch.object(sys, "argv", ["voltage_mon.py", "--scheduled"]))
+        self.status = self.enterContext(mock.patch.object(voltage_mon, "broker_vehicle_state", return_value=None))
+        self.online = self.enterContext(mock.patch.object(voltage_mon, "have_connectivity", return_value=True))
+        self.acquire = self.enterContext(mock.patch.object(voltage_mon, "acquire", return_value=(11.8, "ok")))
+        self.csv = self.enterContext(mock.patch.object(voltage_mon.bv, "append_csv"))
+        self.alert = self.enterContext(mock.patch.object(voltage_mon, "maybe_alert"))
+        self.log = self.enterContext(mock.patch.object(voltage_mon, "log"))
+
+    def write_setting(self, data=b"on\n", mode=0o600):
+        temporary = self.setting.with_suffix(".new")
+        temporary.write_bytes(data)
+        temporary.chmod(mode)
+        temporary.replace(self.setting)
+
+    def assert_disabled(self):
+        self.assertIsNone(voltage_mon.main())
+        self.assertFalse(self.lock.exists())
+        for effect in (self.status, self.online, self.acquire, self.csv, self.alert, self.log):
+            effect.assert_not_called()
+
+    def test_only_exact_private_opt_in_can_start_a_tick(self):
+        self.assert_disabled()
+        for data in (b"off\n", b"", b"on", b"ON\n", b"on\r\n", b"on\n\0", b"on\n" + b"x" * 65536):
+            with self.subTest(data=data[:8]):
+                self.write_setting(data)
+                self.assert_disabled()
+        for mode in (0o400, 0o640, 0o606, 0o700, 0o1600):
+            with self.subTest(mode=oct(mode)):
+                self.write_setting(mode=mode)
+                self.assert_disabled()
+
+    def test_links_fifo_directory_and_other_owner_are_refused(self):
+        self.write_setting()
+        with mock.patch.object(os, "geteuid", return_value=os.geteuid() + 1):
+            self.assert_disabled()
+        target = self.setting.rename(self.setting.with_suffix(".target"))
+        self.setting.symlink_to(target)
+        self.assert_disabled()
+        self.setting.unlink()
+        self.setting.mkdir()
+        self.assert_disabled()
+        self.setting.rmdir()
+        os.mkfifo(self.setting, 0o600)
+        real_open = os.open
+
+        def guarded_open(path, flags):
+            # A regression here must fail the test instead of hanging the suite.
+            self.assertTrue(flags & os.O_NONBLOCK)
+            return real_open(path, flags)
+
+        with mock.patch.object(os, "open", guarded_open):
+            self.assert_disabled()
+
+    def test_file_errors_fail_closed(self):
+        self.write_setting()
+        for operation in ("open", "fstat", "read"):
+            with self.subTest(operation=operation), mock.patch.object(os, operation, side_effect=OSError):
+                self.assert_disabled()
+
+    def test_replacement_during_connectivity_check_cancels_before_acquire(self):
+        self.write_setting()
+
+        def disable():
+            self.write_setting(b"off\n")
+            return True
+
+        self.online.side_effect = disable
+        self.assertIsNone(voltage_mon.main())
+        self.status.assert_called_once_with()
+        self.online.assert_called_once_with()
+        for effect in (self.acquire, self.csv, self.alert, self.log):
+            effect.assert_not_called()
+
+    def test_enabled_run_still_logs_alerts_and_returns_low_exit_code(self):
+        self.write_setting()
+        with self.assertRaises(SystemExit) as exited:
+            voltage_mon.main()
+        self.assertEqual(exited.exception.code, 2)
+        self.status.assert_called_once_with()
+        self.online.assert_called_once_with()
+        self.acquire.assert_called_once_with(passive_only=False)
+        self.csv.assert_called_once_with(voltage_mon.bv.CSV_PATH, 11.8, "ok")
+        self.alert.assert_called_once_with(11.8, True)
+
+    def test_off_disables_even_a_scheduled_passive_request(self):
+        sys.argv.extend(["--passive-only", "--no-notify"])
+        self.assert_disabled()
+
+    def test_manual_calls_still_work_with_schedule_off(self):
+        self.write_setting(b"off\n")
+        for args in ([], ["--no-notify"], ["--passive-only", "--no-notify"]):
+            with self.subTest(args=args):
+                sys.argv[1:] = args
+                with self.assertRaises(SystemExit) as exited:
+                    voltage_mon.main()
+                self.assertEqual(exited.exception.code, 2)
+                self.acquire.assert_called_once_with(passive_only="--passive-only" in args)
+                self.acquire.reset_mock()
+        self.alert.assert_called_once_with(11.8, True)
+        self.assertEqual(self.csv.call_count, 3)
+
+    def test_old_no_argument_wrapper_is_gated_during_rollout(self):
+        # Use the old wrapper's actual stdout/stderr arrangement. The child
+        # has a private lock and no broker or network access.
+        script = """
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+from projects.battery import voltage_mon as monitor
+root = Path(sys.argv.pop())
+monitor.WRAPPER_LOG = root / "monitor.log"
+monitor.SCHEDULE_PATH = root / "schedule"
+monitor.LOCK = root / "monitor.lock"
+monitor.broker_vehicle_state = Mock(side_effect=AssertionError("unexpected broker status"))
+monitor.main()
+"""
+        with voltage_mon.WRAPPER_LOG.open("a") as output:
+            subprocess.run(
+                [sys.executable, "-B", "-c", script, str(self.lock.parent)], cwd=REPO, timeout=10,
+                stdout=output, stderr=subprocess.STDOUT, check=True,
+            )
+        self.assertEqual(voltage_mon.WRAPPER_LOG.read_text(), "")
+        self.assertFalse(self.lock.exists())
+
+
+class WrapperTests(unittest.TestCase):
+    def run_wrapper(self, *args, legacy=False):
+        # Exercise the real shell dispatch with a recording module in an isolated
+        # checkout. macOS lacks the Pi's absolute timeout and Python commands.
+        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        battery = root / "projects" / "battery"
+        battery.mkdir(parents=True)
+        wrapper = battery / "voltage_mon.sh"
+        command = MODULE_PATH.with_suffix(".sh").read_text()
+        wrapper.write_text(command.replace("/usr/bin/timeout 90 /usr/bin/python3", shlex.quote(sys.executable)))
+        (battery / "voltage_mon.py").write_text(
+            "import json, sys\n"
+            "def main(): print(json.dumps(sys.argv[1:]))\n"
+            "if __name__ == '__main__': main()\n"
+            + ("" if legacy else "def schedule_enabled(): return True\n")
+        )
+        subprocess.run(
+            ["/bin/bash", str(wrapper), *args], cwd=root, check=True, timeout=5,
+            env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        log = (root / "tmp" / "battery" / "voltage_mon.log").read_text()
+        return json.loads(log) if log else None
+
+    def test_only_no_argument_wrapper_adds_scheduled(self):
+        self.assertEqual(self.run_wrapper(), ["--scheduled"])
+        for args in (["--no-notify"], ["--passive-only", "--no-sms"]):
+            self.assertEqual(self.run_wrapper(*args), args)
+
+    def test_old_module_ignoring_unknown_flags_cannot_run_scheduled_job(self):
+        self.assertIsNone(self.run_wrapper(legacy=True))
+        self.assertIsNone(self.run_wrapper("--scheduled", "--no-notify", legacy=True))
+        self.assertEqual(self.run_wrapper("--no-notify", legacy=True), ["--no-notify"])
 
 
 class SharedAcquireTests(unittest.TestCase):

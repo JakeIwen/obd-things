@@ -368,10 +368,10 @@ Old import paths remain as shims, so existing imports keep working.
     tools exit 2.
   - The `alfaobd_controller` subcommands `observe`/`wait` and the campaign/catalog `audit`
     subcommands are ungated.
-- Retain the recorder's 20 s idle timeout and `voltage_mon` running skip after O2 (bounded GET
-  workers, `21523ec`): eight occupied POST slots can still starve GET admission, and GIL contention
-  has not been isolated over a drive. O1/O2 deployment evidence, measurements and the rollback
-  target are in the [changelog](docs/history/vehicle-data-changelog.md#o1-and-o2-deployment-records-2026-10-0507).
+- Keep the recorder's 20 s idle timeout and `voltage_mon` running skip. After [O2](docs/history/vehicle-data-changelog.md#o1-and-o2-deployment-records-2026-10-0507)
+  (`21523ec`) eight occupied POST slots can starve GETs and drive tests have not isolated GIL contention.
+  `projects/battery/voltage_mon.sh` with no args requires the [Van Dashboard opt-in](projects/vehicle_data/README.md#existing-voltage-monitor)
+  in `voltage_mon.py`. The passive collector in `projects/vehicle_data/can_runtime.py` checks B-CAN voltage only when C-CAN is silent.
 
 ## MacBook-managed `~/scripts` tree
 

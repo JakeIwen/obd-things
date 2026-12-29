@@ -19,9 +19,10 @@ import unittest
 from unittest import mock
 
 from projects.vehicle_data import broker as broker_module
-from projects.vehicle_data.broker import ACTIVE_DRIVE_FAILURE_REASONS
+from projects.vehicle_data.broker import ACTIVE_DRIVE_FAILURE_REASONS, TelemetryBroker
 from projects.vehicle_data.helper_events import HelperStatus, validate_helper_status
-from projects.vehicle_data.models import AcquisitionResult
+from projects.vehicle_data.metrics import METRICS
+from projects.vehicle_data.models import AcquisitionResult, success
 from projects.vehicle_data.vehicle_state import (
     accepts_state_observation, needs_current_authority,
     preservation_authority, qualified_engine_state,
@@ -29,6 +30,8 @@ from projects.vehicle_data.vehicle_state import (
 from tests.broker_pure_oracle import (
     delivery_rows, encode, fixed_time, make_broker, status_cases, status_hashes,
 )
+from tests.can_missing_cases import HardwareAcquirer
+from tests.test_vehicle_data import FakeClock
 
 
 class BrokerPureTests(unittest.TestCase):
@@ -166,6 +169,80 @@ class HelperStatusContractTests(unittest.TestCase):
         event = dict(type="final", state="idle", reason="engine_not_running", detail="test", restored=True, interface_mode="armed_diagnostic")
         self.reject("c-can", event, "restored final must report listen_only mode")
         self.reject("b-can", event, "restored B-CAN final must report listen_only")
+
+
+class PassiveVoltageStateTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        self.source = HardwareAcquirer()
+        self.quiet = self.source.result
+        self.broker = TelemetryBroker(acquirer=self.source, monotonic=self.clock)
+
+    def read_bcan(self):
+        self.source.result = success(
+            metric="battery.voltage", unit="V", value=12.48, source="bcan.broadcast.0x46c",
+            bus="b-can", acquisition="passive", quality="verified", observed_monotonic=self.clock(),
+        )
+        sample = self.broker.acquire("battery.voltage", "passive")
+        self.assertTrue(sample.available)
+        self.assertEqual(self.broker.metric_response("battery.voltage")["value"], 12.48)
+        retained = self.broker.last_readings.get("battery.voltage")
+        self.assertEqual((retained["source"], retained["value"]), ("bcan.broadcast.0x46c", 12.48))
+        self.assertEqual(retained["observed_at"], sample.observed_at.isoformat())
+        status = self.broker.status_response()
+        self.assertNotIn("battery.voltage", status["last_acquisition_errors"])
+        return status["vehicle_state"]
+
+    def test_b_only_activity_clears_error_and_sleep_retains_original_reading(self):
+        self.broker.acquire("battery.voltage", "passive")
+        self.assertEqual(self.broker.metric_response("battery.voltage")["reason"], "bus_asleep")
+        self.clock.value += 2
+        state = self.read_bcan()
+        self.assertEqual((state["state"], state["running"], state["basis"]),
+                         ("awake", None, "passive_bus_activity"))
+        retained = self.broker.last_readings.get("battery.voltage")
+        self.clock.value += METRICS["battery.voltage"].stale_after_seconds + 1
+        self.source.result = self.quiet
+        self.broker.acquire("battery.voltage", "passive")
+        self.assertEqual(self.broker.status_response()["vehicle_state"]["state"], "asleep")
+        cached = self.broker.metric_response("battery.voltage")
+        self.assertTrue(cached["stale"])
+        self.assertEqual(cached["last_acquisition_error"]["reason"], "bus_asleep")
+        self.assertEqual(self.broker.last_readings.get("battery.voltage"), retained)
+
+    def flag_silent_ccan(self):
+        roles = self.source.hardware["role_interfaces"]["roles"]
+        for index in range(14):
+            self.clock.value += 10
+            for role, count in (("c-can", 0), ("b-can", 20 * index), ("can-ch", 1000 * index)):
+                roles[role]["actual"]["rx_packets"] = count
+            self.broker.acquire("battery.voltage", "passive")
+        self.clock.value += 2
+        self.assertEqual(self.broker.status_response()["vehicle_state"]["basis"],
+                         "passive_can_ch_activity_c_can_silent")
+
+    def test_b_only_voltage_does_not_hide_ccan_receive_silence(self):
+        self.flag_silent_ccan()
+        state = self.read_bcan()
+        self.assertEqual((state["state"], state["running"], state["basis"]),
+                         ("awake", None, "passive_can_ch_activity_c_can_silent"))
+
+    def test_b_only_voltage_never_replaces_fresh_ignition_or_rpm(self):
+        self.flag_silent_ccan()
+        for name, value, basis in (("vehicle.ignition_on", True, "ccan_0x2ef_ignition_gate"),
+                                   ("engine.rpm", 750, "qualified_ccan_0x0fc_engine_speed")):
+            with self.subTest(metric=name):
+                metric = METRICS[name]
+                source = metric.sources[0]
+                observation = self.broker.publish_observation(
+                    name, value=value, unit=metric.unit, source=source.name,
+                    quality=source.quality, bus=source.bus,
+                )
+                self.assertTrue(observation.available)
+                self.clock.value += 2
+                state = self.read_bcan()
+                self.assertEqual(state["basis"], basis)
+                self.assertEqual(state["age_ms"], 2000)
 
 
 class VehicleStateContractTests(unittest.TestCase):

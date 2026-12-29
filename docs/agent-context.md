@@ -78,7 +78,7 @@ service, cron, network, and vehicle state before acting.
   Its outer broker-state gate accepts at most five-second-old evidence, matching the registered
   ignition/RPM freshness window; the wake core still checks live C-CAN ignition/RPM witnesses at
   every send boundary.
-- `lib/can_wake.py` owns the two reviewed network-wake profiles. Scheduled parked voltage uses only
+- `lib/can_wake.py` owns the two reviewed network-wake profiles. Opt-in scheduled voltage uses only
   the fixed B-CAN `0x7FF` burst followed by verified `0x46C` voltage; COP ALERT uses only the fixed
   addressed C-CAN RF-Hub read because its accessory-rail side effect is the intended behavior.
   Consumers pass `b-can` or `c-can`, never a channel, rate, pair, identifier, payload, cadence, or

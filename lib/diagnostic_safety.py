@@ -34,15 +34,13 @@ def _acquire_channel_lock(channel, *, observer):
     try:
         fcntl.flock(handle.fileno(), operation | fcntl.LOCK_NB)
         locked = True
-        if observer:
-            handle.write(
-                f"observer_pid={os.getpid()} acquired_epoch={time.time():.6f}\n"
-            )
-        else:
+        # Repeated passive reads must not grow the lock files on the Pi's SD card.
+        # Shared ownership is recorded by flock, not by the contents of the file.
+        if not observer:
             handle.seek(0)
             handle.truncate()
             handle.write(f"pid={os.getpid()} acquired_epoch={time.time():.6f}\n")
-        handle.flush()
+            handle.flush()
         handle._diagnostic_lock_channel = channel
         handle._diagnostic_lock_held = True
         handle._diagnostic_lock_mode = mode

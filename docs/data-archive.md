@@ -275,11 +275,10 @@ problem for another. Agent sandbox mount views can be read-only even when
 the underlying filesystem is writable; they do not alone prove a host mount
 failure.
 
-A separate small growth source is shared-observer metadata appended by
-`lib/diagnostic_safety.py::_acquire_channel_lock`: the C-CAN handoff lock was
-about 15 MB and grew around 1.9 MB/day. Fixing that requires preserving the
-live shared/exclusive lock contract and checking metadata consumers. It is
-excluded from cleanup; never unlink it while owners may hold its inode.
+`lib/diagnostic_safety.py` takes shared observer locks without appending metadata.
+Older processes may still append until restarted. Existing lines are historical;
+the next exclusive owner replaces them with its PID and time. Check held locks
+for current ownership. Never unlink a lock while owners may hold its inode.
 
 ## Owner revision: 2 GiB completed-compute cap
 

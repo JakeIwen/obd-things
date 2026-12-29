@@ -295,12 +295,10 @@ The `git revert` line reports the conflict; the `grep` must print the corrected 
 To roll the code back as well, do that first, then revert the feature commits, restart again and
 rebuild the dashboard. Never start an older broker while the installed unit still carries the flag.
 
-The pause state is memory only. The watch itself writes nothing, but taking its shared lease appends
-metadata to the observer lock files in `tmp/locks/`: up to four short lines per attempt. An
-undisturbed watch takes the lease once. After a failure it waits `failure_retry_seconds` before the
-next attempt; after yielding to an active owner it tries again within `receive_timeout_seconds`.
-Those shared lock files grow until an exclusive owner of the same lock empties them, which is
-already so for the display receiver's leases. Nothing needs cleaning up for a rollback.
+The pause state is memory only. Shared leases do not append metadata to the lock files.
+An undisturbed watch takes the lease once. After a failure it waits `failure_retry_seconds`
+before the next attempt; after yielding to an active owner it tries again within
+`receive_timeout_seconds`. Nothing needs cleaning up for a rollback.
 
 After the resume limit, or with the flag off, `s restart_broker --while-running` is the manual way
 to bring polling back without an engine stop.

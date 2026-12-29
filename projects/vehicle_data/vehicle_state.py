@@ -6,6 +6,7 @@ fresh-authority protection retain their original ordering in the broker.
 
 from __future__ import annotations
 
+from lib.vehicle_can_roles import B_CAN_ROLE
 from projects.vehicle_data.models import AcquisitionResult
 
 
@@ -84,6 +85,17 @@ def qualified_engine_state(result: AcquisitionResult) -> dict[str, object] | Non
     return None
 
 
+def _preserve_ccan_silence(result: AcquisitionResult) -> bool:
+    """A passive B-CAN sample can succeed while the C-CAN receiver stays deaf."""
+    if not result.available:
+        return result.reason == "bus_asleep"
+    return (
+        result.metric == "battery.voltage"
+        and result.bus == B_CAN_ROLE
+        and result.acquisition == "passive"
+    )
+
+
 def passive_vehicle_state(
     result: AcquisitionResult, *, ccan_silent: bool,
 ) -> dict[str, object] | None:
@@ -102,19 +114,7 @@ def passive_vehicle_state(
                 else "verified C-CAN ignition-on gate is absent"
             ),
         }
-    elif result.available:
-        state = {
-            "state": "awake",
-            "running": None,
-            "confidence": "observed",
-            "basis": "passive_bus_activity",
-            "detail": (
-                f"{result.bus or 'vehicle bus'} traffic is present; "
-                "running versus ignition-on versus a temporary wake is "
-                "not yet distinguished"
-            ),
-        }
-    elif result.reason == "bus_asleep" and ccan_silent:
+    elif ccan_silent and _preserve_ccan_silence(result):
         # The C-CAN leg is silent but CAN-CH has been busy for minutes: the
         # van is awake and the C-CAN adapter is deaf (2026-09-22 incident).
         state = {
@@ -126,6 +126,18 @@ def passive_vehicle_state(
                 "CAN-CH traffic is present but the C-CAN adapter has "
                 "received nothing for minutes; replug its USB cable or "
                 "reboot the Pi"
+            ),
+        }
+    elif result.available:
+        state = {
+            "state": "awake",
+            "running": None,
+            "confidence": "observed",
+            "basis": "passive_bus_activity",
+            "detail": (
+                f"{result.bus or 'vehicle bus'} traffic is present; "
+                "running versus ignition-on versus a temporary wake is "
+                "not yet distinguished"
             ),
         }
     elif result.reason == "bus_asleep":

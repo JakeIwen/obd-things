@@ -2473,9 +2473,8 @@ class TelemetryBroker:
             state = passive_vehicle_state(
                 result,
                 ccan_silent=(
-                    not result.available
-                    and result.reason == "bus_asleep"
-                    and "c-can" in self._receive_silent_roles_snapshot()
+                    (not result.available or result.bus == B_CAN_ROLE)
+                    and C_CAN_ROLE in self._receive_silent_roles_snapshot()
                 ),
             )
         if state is None:

@@ -5,7 +5,7 @@ deliberately read-only.  This module adds the narrow runtime pieces used by the
 broker:
 
 * a guarded reconciler which may configure only the four exact gs_usb roles;
-* a role-aware C-CAN voltage source; and
+* a role-aware C-CAN and B-CAN voltage source; and
 * a role-aware passive C-CAN powertrain reader.
 
 Reconciliation is link configuration, not CAN traffic.  Every connected bus
@@ -490,21 +490,18 @@ class RoleAwareVoltageAcquirer:
         self._last_channel = channel
         return channel
 
-    def _delegate(self, channel: str, role: str):
-        return self.delegate_factory(
-            channel=channel,
-            expected_bus=role,
-            probe_seconds=self.probe_seconds,
-            read_timeout=self.read_timeout,
-        )
-
-    def _passive(self, role: str) -> AcquisitionResult:
+    def _passive(self, role: str, *, fallback: bool = False) -> AcquisitionResult:
         try:
-            with can_handoff.passive_turn(role):
-                with self.manager.observe(role) as lease:
-                    if role == C_CAN_ROLE:
-                        self._last_channel = lease.channel
-                    return self._delegate(lease.channel, role).acquire("passive")
+            with can_handoff.passive_turn(role), self.manager.observe(role) as lease:
+                if role == C_CAN_ROLE:
+                    self._last_channel = lease.channel
+                # Fit a ~2 Hz 0x46C period and probe inside the 1.25 s B-CAN handoff.
+                return self.delegate_factory(
+                    channel=lease.channel,
+                    expected_bus=role,
+                    probe_seconds=min(self.probe_seconds, 0.25) if fallback else self.probe_seconds,
+                    read_timeout=min(self.read_timeout, 0.65) if fallback else self.read_timeout,
+                ).acquire("passive")
         except diagnostic_safety.ChannelLockError:
             return failure(
                 metric="battery.voltage",
@@ -616,9 +613,7 @@ class RoleAwareVoltageAcquirer:
         )
 
     def acquire(self, mode: str) -> AcquisitionResult:
-        if mode == "passive":
-            return self._passive(C_CAN_ROLE)
-        if mode != "wake_if_asleep":
+        if mode not in ("passive", "wake_if_asleep"):
             return failure(
                 metric="battery.voltage",
                 unit="V",
@@ -631,13 +626,18 @@ class RoleAwareVoltageAcquirer:
                 acquisition=mode,
             )
 
-        # Prefer a free already-awake C-CAN sample.  If that exact role is
-        # asleep or independently unavailable, check the dedicated B-CAN role
-        # passively before considering its fixed wake profile.  No result from
-        # one role is ever used to route or reconfigure the other.
+        # Each read releases its own role before the next. Only a silent C-CAN
+        # justifies the collector's B-CAN check. Preserve C-CAN evidence on a
+        # miss. The separate wake path also tries B-CAN if C-CAN is unavailable
+        # and keeps its full passive timing before considering the fixed wake.
         ccan = self._passive(C_CAN_ROLE)
         if ccan.available:
             return ccan
+        if mode == "passive":
+            if ccan.reason != "bus_asleep":
+                return ccan
+            bcan = self._passive(B_CAN_ROLE, fallback=True)
+            return bcan if bcan.available else ccan
         bcan = self._passive(B_CAN_ROLE)
         if bcan.available or bcan.reason != "bus_asleep":
             return bcan

@@ -1387,17 +1387,18 @@ Evidence: free space reached the former 30 GiB floor during the drive of
 Of trips 150 to 219 (2026-11-24 to 2026-12-22), 68 have no recording (27 hours
 of driving), trip 174 holds only its first seconds, and trip 173 is complete.
 
-The role-aware battery acquirer supports ordinary passive mode plus one bounded
-local `wake_if_asleep` transaction. It first tries the permanent C-CAN role and
-then B-CAN passively. Only a silent exact B-CAN role may use the fixed 75-frame
-`0x7FF` wake; publication requires B-CAN signatures, sane verified `0x46C`, and
-completed exact passive restoration. The broker establishes a nonextendable
-12-second authorization from fresh collector/parked state and enforces a
-15-minute wake-attempt cooldown. Active-drive, observers, inhibits, unhealthy
-or stale broker state, and restoration faults win. There is no bitrate hunt,
-cross-role fallback, or caller-selected channel/payload. The reconciler records
-each resolved role's topology after verified passive setup, and every wake
-rechecks that same-boot role/pair record under exclusive ownership.
+The passive collector tries C-CAN `0x41A` and releases its lease. Only `bus_asleep`
+leads to a B-CAN `0x46C` check under a separate lease (probe ≤0.25 s, read ≤0.65 s).
+A miss retains the C-CAN result. A B-only sample updates voltage and clears its last
+error. It indicates activity with running unknown, preserving a C-CAN receive-silence
+diagnosis and deferring to fresh RPM or ignition. Short wakes may go unsampled.
+Shared leases do not append to lock files. Roll back the B-CAN fallback before or with that bound.
+
+Local `wake_if_asleep` retains its full passive C-CAN then B-CAN checks. Only silent
+B-CAN can use the fixed 75-frame `0x7FF` wake after fresh parked-state authorization
+(12 s, nonextendable, 15 min cooldown) and exclusive same-boot role/pair revalidation.
+Active-drive, observers, inhibits, unhealthy or stale state and restoration faults win.
+Publication requires B-CAN signatures, sane verified `0x46C` and exact passive restoration.
 
 The Unix HTTP transport executes every POST on its serving thread (the process
 main thread in production), where the existing termination-signal guard remains
@@ -1714,10 +1715,9 @@ The deadline is only an admission bound; it is never used as the observation
 timestamp. Existing broadcast battery sources are not publisher-enabled,
 preventing a local logger from masquerading as the in-process voltage reader.
 The Unix acquisition handler accepts `wake_if_asleep` only for
-`battery.voltage`. `web.py` continues to accept/proxy only `mode=passive`, even
-with its passive acquisition proxy enabled by default. The
-dashboard/manual voltage-check wrapper passes `--passive-only`, so it cannot
-indirectly select the wake mode through `voltage_mon.py`.
+`battery.voltage`. The port-8765 `web.py` proxy accepts only `mode=passive`.
+The separate Van Dashboard's manual check passes `--no-notify` to the local
+monitor. That suppresses alerts but still allows a broker-gated wake.
 
 The broker Unix API has no raw-frame, arbitrary-DID, diagnostic-session,
 live-DTC-scan, DTC-clear, reset, configuration, or PROXI endpoint. Its one
@@ -2465,27 +2465,27 @@ override.
 
 ## Existing voltage monitor
 
-`projects/battery/voltage_mon.py` uses only the authoritative broker. If its
-Unix socket is absent, invalid, or unreachable, the monitor fails closed and
-never creates an independent active owner. Read-only `crontab -l` on 2026-08-20
-showed `projects/battery/voltage_mon.sh` scheduled every two hours from 10:00
-through 22:00; that coarse cadence remains outside the broker's 15-minute
-minimum. Scheduled/default runs request `wake_if_asleep`; already-awake C-CAN
-or B-CAN is still read passively first. `--passive-only` is the web/manual-safe
-path and never wakes. Sampling and CSV history continue when ntfy is absent or
-unreachable, but notification state is left unchanged so an undelivered low or
-recovery edge is not consumed. `--no-notify` likewise samples/logs without
-mutating alert state.
+Cron runs `projects/battery/voltage_mon.sh` without arguments every two hours
+from 10:00 through 22:00 (2026-12-29). That means `--scheduled`, **off by default**.
+The separate Van Dashboard atomically replaces `/home/pi/.config/van-voltage-schedule`.
+Only a regular file owned by the invoking `pi` user, mode `0600`, containing exactly
+`on\n` enables a tick. `off\n`, symlinks, missing, invalid or unreadable files disable it.
+`voltage_mon.py` checks before status, connectivity, CSV or alerts and again before
+acquisition. Disabled ticks exit quietly without even requesting a passive sample.
+Install the wrapper first and retain it during rollback. It skips scheduled runs with
+an older module, which would silently ignore `--scheduled` and could wake the van.
 
-Since 2026-10-04 the monitor first reads `/v1/status` and skips the tick (exit 0,
-no CSV row, alert state untouched) when `vehicle_state.running` is true: the
-broker already records running voltage passively. Unknown or unreachable status
-keeps the old behaviour. The drive recorder's idle wait retains its 20 s status
-timeout (in-interval checks keep 2 s). It originally removed the two-hourly
-"broker status unavailable … TimeoutError" lines caused by the serialized Unix
-API. O2's concurrent cache reads remove that ordinary acquisition-induced delay,
-but not overload, host stalls or component-lock waits. Both the idle timeout and
-the running-voltage skip deliberately remain; neither is globally redundant.
+Direct manual runs and enabled ticks request `wake_if_asleep` only through the local
+broker. `--passive-only` never wakes. Missing or unreachable ntfy and `--no-notify`
+allow sampling and CSV logging while leaving alert state unchanged.
+
+The monitor reads `/v1/status` and skips acquisition, CSV and alerts on running
+or unavailable adapter evidence. Other unknown or unreachable status still allows
+the request. An absent or invalid broker socket never leads to direct CAN access.
+The drive recorder retains a 20 s idle status timeout (2 s during recording).
+O2's concurrent cache reads address acquisition-induced timeouts. Overload,
+host stalls and component-lock waits still justify both the longer idle timeout
+and the running-voltage skip.
 
 The broker also retains one explicit engine-off baseline without transmitting.
 After a qualified running epoch ends with exact helper restoration, it observes
@@ -2493,9 +2493,9 @@ the ordinary passive voltage tail for 30 seconds and atomically saves the newest
 fresh verified sample as `engine-off-voltage.json` beside the configured history
 database. A restarted engine cancels the pending capture. If the bus sleeps
 before a passive sample appears, the event records no replacement and never
-falls back to a wake. `status.engine_off_voltage` exposes the bounded capture
-state; the van dashboard compares the saved sample timestamp with scheduled
-`voltage_mon` history and displays whichever is newer.
+falls back to a wake. `status.engine_off_voltage` exposes that capture separately.
+Natural wakes can refresh `battery.voltage` and `last-readings.json` even with the
+schedule off. The dated reading survives sleep without refreshing its timestamp.
 
 ## Validation
 

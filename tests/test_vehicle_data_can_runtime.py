@@ -6,7 +6,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from lib import can_wake, canbus, diagnostic_safety
+from lib import can_handoff, can_wake, canbus, diagnostic_safety
+from projects.vehicle_data.broker_cli import build_parser
 from projects.vehicle_data.can_runtime import (
     PassiveRoleReconciler,
     RoleAwareActiveDriveSupervisor,
@@ -16,6 +17,9 @@ from projects.vehicle_data.can_runtime import (
     configure_classical_listen_only,
 )
 from projects.vehicle_data.models import success
+from projects.vehicle_data.sources import VoltageAcquirer
+from projects.vehicle_data.wake_state import wake_state_conflicts
+from tests.test_vehicle_data import FakeBackend, FakeLocks
 
 
 def interface(
@@ -343,6 +347,99 @@ class PassiveConfigurationTests(unittest.TestCase):
         self.assertEqual(set(retry["roles"]), set(resolutions))
         self.assertFalse(retry["ready"])
         self.assertEqual(retry["generation"], "stable-generation")
+
+
+class PassiveVoltageTests(unittest.TestCase):
+    def sample(self, ccan, bcan, *, timings=(0.75, 2.0), busy=None, mode="passive"):
+        channels = {"c-can": "can7", "b-can": "can2"}
+        self.events = []
+
+        @contextlib.contextmanager
+        def hold(scope, role):
+            self.events.append((scope, role))
+            if scope == "turn" and busy == role:
+                raise diagnostic_safety.ChannelLockError("active owner waiting")
+            try:
+                yield SimpleNamespace(channel=channels[role])
+            finally:
+                self.events.append(("release " + scope, role))
+
+        manager = SimpleNamespace(observe=lambda role: hold("lease", role))
+        backend = FakeBackend(
+            buses=(ccan, bcan), states=(interface("can7"), interface("can2", bitrate=125000)),
+        )
+
+        def delegate(**kwargs):
+            return VoltageAcquirer(backend=backend, locks=FakeLocks(), **kwargs)
+
+        self.factory = mock.Mock(side_effect=delegate)
+        forbidden = mock.Mock(side_effect=AssertionError("passive read attempted active operation"))
+        source = RoleAwareVoltageAcquirer(
+            manager, probe_seconds=timings[0], read_timeout=timings[1],
+            delegate_factory=self.factory, wake_once=forbidden, wake_authorization_begin=forbidden,
+            wake_authorization_end=forbidden, wake_prearm_check=forbidden,
+        )
+        with mock.patch.object(can_handoff, "passive_turn", lambda role: hold("turn", role)):
+            result = source.acquire(mode)
+        forbidden.assert_not_called()
+        return result
+
+    def test_silent_ccan_releases_ownership_before_bounded_bcan_sample(self):
+        result = self.sample("silent", "b-can")
+        self.assertTrue(result.available)
+        self.assertEqual((result.bus, result.source, result.acquisition, result.value),
+                         ("b-can", "bcan.broadcast.0x46c", "passive", 12.62))
+        self.assertEqual(self.events, [
+            (action, role) for role in ("c-can", "b-can")
+            for action in ("turn", "lease", "release lease", "release turn")
+        ])
+        self.assertEqual(self.factory.call_args_list, [
+            mock.call(channel="can7", expected_bus="c-can", probe_seconds=0.75, read_timeout=2.0),
+            mock.call(channel="can2", expected_bus="b-can", probe_seconds=0.25, read_timeout=0.65),
+        ])
+
+    def test_shorter_configured_limits_and_wake_mode_timings_are_preserved(self):
+        for mode, limits in (("passive", (0.10, 0.20)), ("wake_if_asleep", (0.75, 2.0))):
+            with self.subTest(mode=mode):
+                result = self.sample("silent", "b-can", timings=limits, mode=mode)
+                self.assertTrue(result.available)
+                self.assertEqual(result.acquisition, "passive")
+                for call in self.factory.call_args_list:
+                    self.assertEqual((call.kwargs["probe_seconds"], call.kwargs["read_timeout"]), limits)
+
+    def test_default_receive_windows_fit_handoff_and_vehicle_state_freshness(self):
+        args = build_parser().parse_args(["serve", "--can-interface-mode", "dual-usbcanfd"])
+        self.sample("silent", "b-can", timings=(args.probe_seconds, args.read_timeout))
+        primary, secondary = (call.kwargs for call in self.factory.call_args_list)
+        b_window = secondary["probe_seconds"] + secondary["read_timeout"]
+        self.assertLess(b_window, can_handoff.ACTIVE_WAIT_SECONDS)
+        # A silent primary spends only the probe. This is the nominal cycle
+        # budget, excluding scheduling and interface inspection overhead.
+        cycle = args.collector_interval + primary["probe_seconds"] + b_window
+        idle = {"state": "idle", "interface_mode": "listen_only"}
+        self.assertEqual(wake_state_conflicts(
+            active_drive=idle, auxiliary_drive=idle, restoration_latched=False,
+            auxiliary_restoration_latched=False, collector_state="running",
+            vehicle_state={"state": "awake", "running": None}, vehicle_observed=0.0,
+            now=cycle, collector_interval_seconds=args.collector_interval, require_fresh=True,
+        ), ())
+
+    def test_no_secondary_sample_for_awake_busy_or_unrecognized_ccan(self):
+        for ccan, busy, reason in (("c-can", None, None), ("silent", "c-can", "can_busy"),
+                                   ("b-can", None, "wrong_bus"), ("unknown", None, "unrecognized_bus")):
+            with self.subTest(ccan=ccan, busy=busy):
+                result = self.sample(ccan, "b-can", busy=busy)
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(result.bus, "c-can")
+                self.assertNotIn(("turn", "b-can"), self.events)
+
+    def test_failed_secondary_keeps_original_ccan_silence(self):
+        for bcan, busy in (("silent", None), ("c-can", None), ("b-can", "b-can")):
+            with self.subTest(bcan=bcan, busy=busy):
+                result = self.sample("silent", bcan, busy=busy)
+                self.assertIn(("turn", "b-can"), self.events)
+                self.assertEqual((result.bus, result.reason), ("c-can", "bus_asleep"))
+                self.assertIn("resolved c-can", result.detail)
 
 
 class RoleAwareSourceTests(unittest.TestCase):
