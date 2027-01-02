@@ -4,6 +4,9 @@ prints the VIN timeline + counts. Use this FIRST — AlfaOBD debug files accumul
 whatever vehicles the tablet touched (our 396 MB reference bin was a different Promaster).
 
 Usage: python3 -m projects.ecu_mapping.vin_scan <decoded.txt> [expected_vin]
+
+expected_vin defaults to OBD_VIN. With neither set (blank counts as unset) the VINs are
+listed without a verdict on the van.
 """
 import os
 import sys
@@ -18,7 +21,9 @@ def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
     path = argv[1]
-    expect = argv[2] if len(argv) > 2 else OUR_VIN
+    expect = argv[2] if len(argv) > 2 and argv[2].strip() else OUR_VIN
+    if not expect.strip():
+        expect = ""
     counts = Counter()
     timeline = []
     for ex in iter_exchanges(path):
@@ -37,7 +42,8 @@ def main(argv):
     for d, ts, v in timeline:
         print(f"  {d} {ts}  {v}{'  *' if v == expect else ''}")
     only = set(counts)
-    verdict = ("ONLY the expected van" if only == {expect}
+    verdict = ("no expected VIN (set OBD_VIN or pass one)" if not expect
+               else "ONLY the expected van" if only == {expect}
                else "expected van + others" if expect in only
                else "expected van ABSENT")
     print(f"\nverdict: {verdict}  (distinct VINs: {len(only)})")

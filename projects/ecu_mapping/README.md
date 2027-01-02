@@ -1226,6 +1226,9 @@ skips the manual-frame scraps; use this tool for the commands.
 `OBD_VIN` env var (`export OBD_VIN=3C6…`), and tracked outputs mask the unique serial
 (`…######`) in every form (ASCII + hex), so committed files carry only the non-identifying
 model descriptor. Raw logs under `tmp/` (gitignored) keep the full VIN.
+With `OBD_VIN` unset or blank, `extract_did_map` writes a heading that does not say whether the
+log is from the van, and `vin_scan` without a VIN argument lists the VINs but gives no verdict
+on the van.
 
 ## Data layout (per repo convention)
 

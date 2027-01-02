@@ -10,6 +10,9 @@ Output is an *extrapolation* (a derived map), so it belongs in findings/; the ra
 logs it reads stay under tmp/ecu_mapping/.
 
 Usage: python3 -m projects.ecu_mapping.extract_did_map <decoded.txt> <out.txt> [vehicle_vin]
+
+The heading says whether vehicle_vin is the van (OBD_VIN). With OBD_VIN unset or blank it
+makes no claim either way.
 """
 import os
 import re
@@ -66,7 +69,8 @@ def main(argv):
     if len(argv) < 3:
         sys.exit(__doc__)
     src, out = argv[1], argv[2]
-    vin = argv[3] if len(argv) > 3 else OUR_VIN
+    our_vin = OUR_VIN if OUR_VIN.strip() else ""
+    vin = argv[3] if len(argv) > 3 and argv[3].strip() else our_vin
     agg = defaultdict(lambda: {"n": 0, "resp": []})   # (addr,key) -> counts+samples
     addr_mod = defaultdict(Counter)
     nreq = 0
@@ -91,12 +95,15 @@ def main(argv):
     by_addr = defaultdict(list)
     for (addr, k), rec in agg.items():
         by_addr[addr].append((k, rec))
-    ours = vin == OUR_VIN
+    if not our_vin:
+        label, claim = "", "van's VIN unknown: set OBD_VIN"
+    elif vin == our_vin:
+        label, claim = "2022 ProMaster ", "2022 ProMaster — ground truth"
+    else:
+        label, claim = "reference ", "NOT the 2022 ProMaster"
     with open(out, "w") as g:
-        g.write(f"# AlfaOBD {'2022 ProMaster' if ours else 'reference'} module/DID map "
-                f"(extrapolation)\n")
-        g.write(f"# F190-identified VIN: {redact_vin(vin)}"
-                f"{'   (2022 ProMaster — ground truth)' if ours else '   (NOT the 2022 ProMaster)'}\n")
+        g.write(f"# AlfaOBD {label}module/DID map (extrapolation)\n")
+        g.write(f"# F190-identified VIN: {redact_vin(vin)}   ({claim})\n")
         g.write(f"# source: decoded AlfaOBD debug log under tmp/ecu_mapping/. "
                 f"requests={nreq:,}\n")
         g.write(f"# NOTE: 'module(s)' names are AlfaOBD SELECTED-PROFILE labels (what the operator\n")
